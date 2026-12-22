@@ -161,6 +161,8 @@ describe('provider mappings (local fake server, no network)', () => {
   let server: Server;
   let base = '';
   const bodies: { path: string; body: Record<string, unknown> }[] = [];
+  /** Status codes the next requests fail with. */
+  const failNext: number[] = [];
   const read = (r: IncomingMessage) =>
     new Promise<string>((res) => {
       let d = '';
@@ -172,6 +174,14 @@ describe('provider mappings (local fake server, no network)', () => {
     server = createServer(async (rq, rs) => {
       const body = JSON.parse(await read(rq)) as Record<string, unknown>;
       bodies.push({ path: rq.url ?? '', body });
+      if (failNext.length) {
+        rs.statusCode = failNext.shift()!;
+        rs.setHeader('content-type', 'application/json');
+        rs.end(
+          JSON.stringify({ error: { code: rs.statusCode, message: 'try later', status: 'UNAVAILABLE' } }),
+        );
+        return;
+      }
       rs.setHeader('content-type', 'application/json');
       if (rq.url?.includes(':generateContent')) {
         rs.end(
@@ -318,6 +328,17 @@ describe('provider mappings (local fake server, no network)', () => {
     });
     // The app's own turns keep their thinking; none was set here.
     expect((bodies.at(-1)!.body.generationConfig as Record<string, unknown>)?.thinkingConfig).toBeUndefined();
+  });
+
+  it('google: retries a busy provider, not a bad request', async () => {
+    const p = googleProvider({ apiKey: 'test', baseUrl: base, retryDelay: 0.01 });
+    const n = bodies.length;
+    failNext.push(503, 429);
+    expect((await p.complete({ ...conversation, provider: 'google' })).tool_calls).toHaveLength(1);
+    expect(bodies.length - n).toBe(3);
+    failNext.push(400);
+    await expect(p.complete({ ...conversation, provider: 'google' })).rejects.toThrow(/try later/);
+    expect(bodies.length - n).toBe(4);
   });
 
   it("google: verCtrl's own roles think at a low level; a configured level wins", async () => {

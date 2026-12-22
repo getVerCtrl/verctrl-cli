@@ -11,6 +11,9 @@
     "test": {
       "dependsOn": ["^build"]
     },
+    "verctrl#test": {
+      "dependsOn": ["^build", "build"]
+    },
     "dev": {
       "cache": false,
       "persistent": true,

@@ -9,6 +9,7 @@ export function openaiProvider(opts: { apiKey?: string; baseURL?: string } = {})
     let c = clients.get(key);
     if (!c) {
       c = new OpenAI({
+        maxRetries: 4,
         apiKey: opts.apiKey || process.env.OPENAI_API_KEY || 'unset',
         ...(baseURL || opts.baseURL ? { baseURL: baseURL ?? opts.baseURL } : {}),
       });

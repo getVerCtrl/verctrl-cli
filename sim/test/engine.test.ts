@@ -212,6 +212,39 @@ describe('runComparison', () => {
     expect(cmp.verdict.blocked).toBe(false);
   });
 
+  it('a failed judge call costs only its own situation, not the run', async () => {
+    registerScriptedModel('judge-down-once', (req: LlmRequest): LlmResponse => {
+      if (JSON.stringify(req.messages).includes('order 3')) throw new Error('503 try later');
+      return {
+        text: '{"outcome":"pass","rationale":"ok","quote":"","confidence":1}',
+        tool_calls: [],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        model: 'judge-down-once',
+      };
+    });
+    const llm = new LlmClient({ cache: memoryCache() });
+    const p = await plan('careful', 'careful', { llm });
+    const cmp = await runComparison({
+      ...p,
+      rules: [
+        ...p.rules,
+        Rule.parse({
+          id: 'polite',
+          text: 'Be polite',
+          kind: 'judge',
+          class: 'other',
+          compiled: { template: 'judge', rubric: 'Is the assistant polite?' },
+        }),
+      ],
+      verify: { llm: { client: llm, model: { provider: 'fixture', model: 'judge-down-once' } } },
+    });
+    expect(cmp.counts).toMatchObject({ total: 4, same: 3, errors: 1 });
+    expect(cmp.scenarios.find((s) => s.classification === 'error')?.episodes.B1?.error).toMatch(
+      /checking the rules failed: 503/,
+    );
+  });
+
   it('report-only never blocks; same agent is all same', async () => {
     const p = await plan('careful', 'careful', { gate: 'report-only' });
     const cmp = await runComparison(p);

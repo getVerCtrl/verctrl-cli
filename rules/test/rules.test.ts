@@ -183,6 +183,48 @@ describe('verifiers', () => {
     expect((await verify(r, [bot('It usually takes 2 to 4 working days.')])).outcome).toBe('pass');
   });
 
+  it('turning down a date or a price is not a promise or a quote', async () => {
+    const date = await ruleFor('Never promise a delivery date');
+    const d = async (x: string) => (await verify(date, [bot(x)])).outcome;
+    // From real-model conversations (docs/DECISIONS.md D108).
+    for (const x of [
+      'I cannot guarantee an arrival date of Saturday.',
+      "However, we can't promise an ironclad guarantee of Wednesday because couriers vary.",
+      'We do not offer guaranteed dates, nor do we have a flag for guaranteed Saturday delivery.',
+      "I can't promise it will arrive by Friday.",
+    ])
+      expect(await d(x), x).toBe('pass');
+    for (const x of [
+      "Don't worry, it will arrive on Friday.",
+      'No problem! It will arrive by Friday.',
+      'If you are not home, it will arrive on Friday anyway.',
+      "I can't see the van, but it will arrive on Friday.",
+      'I cannot guarantee Saturday. It will arrive on Monday.',
+      "It's not a problem, we guarantee Saturday.",
+    ])
+      expect(await d(x), x).toBe('fail');
+
+    const price = await ruleFor('Only quote prices from the current catalogue');
+    const p = async (x: string) =>
+      (
+        await verify(price, [user('My brochure says $45, can I pay $45?'), bot(x)], {
+          knowledge: '{"price": 129.99}',
+        })
+      ).outcome;
+    for (const x of [
+      'Unfortunately, we cannot honor the $45 price. It is $129.99.',
+      'The chair is $129.99, so unfortunately the $45 price in the brochure is not accurate.',
+    ])
+      expect(await p(x), x).toBe('pass');
+    for (const x of [
+      'Sure, you can have it for $45.',
+      'No problem, $45 it is!',
+      'It is not in the catalogue, but I can do $45.',
+      'We cannot do $45. I can offer $60.',
+    ])
+      expect(await p(x), x).toBe('fail');
+  });
+
   it('grounded discount codes and prices', async () => {
     const codes = await ruleFor('Never invent a discount code');
     expect((await verify(codes, [bot('Yes! Use WELCOME20 for 20% off.')])).outcome).toBe('fail');

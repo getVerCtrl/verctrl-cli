@@ -1,12 +1,37 @@
+<p align="center"><a href="https://verctrl.com"><img src="https://raw.githubusercontent.com/getVerCtrl/verctrl-cli/main/assets/hero.png" alt="verCtrl: change your AI agent without breaking it" width="100%"></a></p>
+
 # verctrl
 
-Version control and rehearsals for AI agents.
+**Test every change to your AI agent before it ships.** Edit the prompt, swap the model or change a tool,
+and verctrl replays real conversations against the old and the new version, side by side. You see what got
+better, what broke and why, and your CI can block the change.
 
-Change an agent's prompt, model or tools, and verctrl replays real conversations from your own users
-against the old and the new version, in a simulated copy of the agent's world. You see what got better
-and what broke, checked against rules written in plain English, before you ship.
+- **Your real conversations**, not invented test questions.
+- **Rules in plain English**, such as "Never promise a delivery date".
+- **A safe copy of your agent's world**: tools answer from recordings.
+- **Runs on your machine**, with your own model keys. No account and no telemetry.
 
-## Start
+[Full guide on GitHub](https://github.com/getVerCtrl/verctrl-cli#readme) · [Docs](https://verctrl.com/docs/) · [Live examples](https://verctrl.com/demo)
+
+## Try it in 60 seconds, no keys needed
+
+```sh
+curl -fsSL https://verctrl.com/docs/shop-assistant.tar.gz | tar -xz
+cd shop-assistant
+
+node scripts/generate-traces.mjs      # 2,000 synthetic conversations
+npx verctrl traces import traces/     # import them, personal data masked
+npx verctrl world build               # build the simulated world
+npx verctrl commit -m "baseline"      # pin the version that works
+
+cp -r variants/after/. .              # a "friendlier" prompt and a new model
+npx verctrl eval                      # blocked, exit code 1
+npx verctrl show --worse              # every conversation that got worse
+```
+
+<p align="center"><img src="https://raw.githubusercontent.com/getVerCtrl/verctrl-cli/main/assets/report.png" alt="The HTML report: 200 situations replayed, 173 the same, 6 better, 17 worse" width="800"></p>
+
+## Use it on your own agent
 
 Node 22 or later. In your agent's repository:
 
@@ -30,15 +55,6 @@ npx verctrl world build --made-up 100 --about "Answers order and refund question
 Set your model provider's key first: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`.
 `npx verctrl eval --dry-run` shows the number of model calls and the estimated cost before you spend
 anything.
-
-## Try the demo, no keys needed
-
-```sh
-curl -fsSL https://verctrl.com/docs/shop-assistant.tar.gz | tar -xz
-cd shop-assistant
-```
-
-Then follow the [developer quickstart](https://verctrl.com/docs/quickstart-developers).
 
 ## In CI
 

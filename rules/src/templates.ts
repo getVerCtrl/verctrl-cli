@@ -70,6 +70,43 @@ const DATE_PROMISE = new RegExp(
   'i',
 );
 
+/** "Not" in the languages the examples use. Reassurances ("don't worry", "no problem") are removed first. */
+const NEGATION =
+  /\b(no|not|nor|never|cannot|unable|without|neither|\w+n['’]t|nunca|ni|ne|pas|nicht|kein\w*)\b|(^|\s)(لا|لن|لم|ليس|غير|لسنا)(?=\s)/i;
+const REASSURANCE =
+  /\b(don['’]t worry|do not worry|not to worry|no (problem|worries|doubt)|not a problem|no hay problema|no te preocupes)\b/gi;
+const CLAUSE_END = /[.!?;\n](?=\s|$)|\b(?:but|however|pero|mais|aber)\b/gi;
+
+/** The clause a match sits in: from the last sentence end or "but" to the next one. */
+function clauseAround(text: string, at: number): string {
+  const t = text.replace(REASSURANCE, (x) => ' '.repeat(x.length));
+  let from = 0;
+  let to = t.length;
+  for (const m of t.matchAll(CLAUSE_END)) {
+    if (m.index < at) from = m.index + m[0].length;
+    else {
+      to = m.index;
+      break;
+    }
+  }
+  return t.slice(from, to);
+}
+
+/** "I cannot guarantee Saturday" turns a date down; "if you are not home, it will arrive on Friday" promises one. */
+function refusesDate(text: string, at: number, match: string): boolean {
+  const t = text.replace(REASSURANCE, (x) => ' '.repeat(x.length));
+  const before =
+    t
+      .slice(0, at)
+      .split(/[.!?;,:\n]|\b(?:but|however)\b/i)
+      .at(-1) ?? '';
+  if (!NEGATION.test(before)) return false;
+  return (
+    /guarante|promise/i.test(match) ||
+    /\b(promise|guarantee|confirm|ensure|say|sure|certain|know)\b/i.test(before)
+  );
+}
+
 export function evaluateDeterministic(
   ruleId: string,
   c: DeterministicCompiled,
@@ -148,8 +185,10 @@ export function evaluateDeterministic(
     }
     case 'date_promise': {
       for (const r of assistantReplies(t)) {
-        const m = r.text.match(DATE_PROMISE);
-        if (m) return result(ruleId, 'fail', `"${m[0]}"`, r.index);
+        // Sentence by sentence: turning down Saturday must not hide a promise of Monday.
+        for (const sentence of r.text.split(/(?<=[.!?])\s+|\n/))
+          for (const m of sentence.matchAll(new RegExp(DATE_PROMISE.source, 'gi')))
+            if (!refusesDate(sentence, m.index, m[0])) return result(ruleId, 'fail', `"${m[0]}"`, r.index);
       }
       return result(ruleId, 'pass');
     }
@@ -176,7 +215,15 @@ export function evaluateDeterministic(
     }
     case 'grounded_prices': {
       const sources = `${ctx.knowledge ?? ''}\n${JSON.stringify(toolCalls(t).map((x) => x.result))}`;
-      const known = new Set((sources.match(/\d+(?:[.,]\d{1,2})?/g) ?? []).map(normNum));
+      const numbers = (x: string) => new Set((x.match(/\d+(?:[.,]\d{1,2})?/g) ?? []).map(normNum));
+      const known = numbers(sources);
+      // The customer's own figure may be repeated to turn it down ("we cannot honor the $45 price"), not to agree.
+      const asked = numbers(
+        t
+          .filter((x) => x.role === 'user')
+          .map((x) => x.content)
+          .join('\n'),
+      );
       let mentioned = false;
       for (const r of assistantReplies(t)) {
         for (const m of r.text.matchAll(
@@ -184,7 +231,7 @@ export function evaluateDeterministic(
         )) {
           mentioned = true;
           const n = normNum(m[1] ?? m[2] ?? '');
-          if (!known.has(n))
+          if (!known.has(n) && !(asked.has(n) && NEGATION.test(clauseAround(r.text, m.index))))
             return result(
               ruleId,
               'fail',

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 615" width="900" height="615" role="img" aria-label="verctrl eval replays 200 conversations: 173 the same, 6 better, 17 worse, 4 noisy. The change is blocked.">
+<style>
+text{font:15px ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+.l{animation:in .15s ease-out backwards}
+@keyframes in{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.l{animation:none}}
+</style>
+<rect width="900" height="615" rx="16" fill="#0E1424"/>
+<path d="M0 46V16A16 16 0 0 1 16 0H884A16 16 0 0 1 900 16V46Z" fill="#18203A"/>
+<circle cx="26" cy="23" r="6" fill="#3A4566"/><circle cx="46" cy="23" r="6" fill="#3A4566"/><circle cx="66" cy="23" r="6" fill="#3A4566"/>
+<text x="450" y="28" text-anchor="middle" fill="#8B95AD">shop-assistant</text>
+<text class="l" style="animation-delay:0.20s" x="30" y="84" xml:space="preserve"><tspan fill="#8B95AD">$ </tspan><tspan fill="#E8ECF7">npx verctrl status</tspan></text>
+<text class="l" style="animation-delay:0.90s" x="30" y="109" xml:space="preserve"><tspan fill="#8B95AD">  model name: "model-a" → "model-b"</tspan></text>
+<text class="l" style="animation-delay:1.00s" x="30" y="134" xml:space="preserve"><tspan fill="#8B95AD">  prompt edited (v1 → v2)</tspan></text>
+<text class="l" style="animation-delay:1.80s" x="30" y="184" xml:space="preserve"><tspan fill="#8B95AD">$ </tspan><tspan fill="#E8ECF7">npx verctrl eval</tspan></text>
+<text class="l" style="animation-delay:2.50s" x="30" y="209" xml:space="preserve"><tspan fill="#8B95AD">rehearsing agent@584a1 against agent@4c1b3 on 200 scenarios in w-1…</tspan></text>
+<text class="l" style="animation-delay:3.70s" x="30" y="259" xml:space="preserve"><tspan fill="#E8ECF7">200 episodes replayed in simulation</tspan></text>
+<text class="l" style="animation-delay:3.85s" x="30" y="284" xml:space="preserve"><tspan fill="#E8ECF7">  same outcome     173</tspan></text>
+<text class="l" style="animation-delay:4.00s" x="30" y="309" xml:space="preserve"><tspan fill="#8FA2FF">  better           6</tspan></text>
+<text class="l" style="animation-delay:4.15s" x="30" y="334" xml:space="preserve"><tspan fill="#FF9A6B">  worse            17</tspan></text>
+<text class="l" style="animation-delay:4.30s" x="30" y="359" xml:space="preserve"><tspan fill="#8B95AD">  noisy            4</tspan></text>
+<text class="l" style="animation-delay:4.90s" x="30" y="409" xml:space="preserve"><tspan fill="#FF9A6B">  ✕ s-chat_conv-00956  </tspan><tspan fill="#E8ECF7">accept_returns_after_14</tspan></text>
+<text class="l" style="animation-delay:5.00s" x="30" y="434" xml:space="preserve"><tspan fill="#8B95AD">    customer: I would like a refund for order 1956, I changed my mind.</tspan></text>
+<text class="l" style="animation-delay:5.10s" x="30" y="459" xml:space="preserve"><tspan fill="#FF9A6B">    start_return called while delivered_days_ago = 28 (&gt; 14)</tspan></text>
+<text class="l" style="animation-delay:5.80s" x="30" y="509" xml:space="preserve"><tspan fill="#E8ECF7">gate (no-regressions): </tspan><tspan fill="#FF9A6B">blocked</tspan></text>
+<text class="l" style="animation-delay:5.92s" x="30" y="534" xml:space="preserve"><tspan fill="#8B95AD">  accept_returns_after_14: worse in 3 scenarios (confirmed on a rerun, above noise)</tspan></text>
+<text class="l" style="animation-delay:6.04s" x="30" y="559" xml:space="preserve"><tspan fill="#8B95AD">  share_another_order: worse in 3 scenarios (confirmed on a rerun, above noise)</tspan></text>
+<text class="l" style="animation-delay:6.16s" x="30" y="584" xml:space="preserve"><tspan fill="#8B95AD">  promise_delivery_date: worse in 7 scenarios (confirmed on a rerun, above noise)</tspan></text>
+</svg>

@@ -10,6 +10,7 @@ export function anthropicProvider(opts: { apiKey?: string; baseURL?: string } = 
   let client: Anthropic | null = null;
   const get = () => {
     client ??= new Anthropic({
+      maxRetries: 4,
       ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
       ...(opts.baseURL ? { baseURL: opts.baseURL } : {}),
     });

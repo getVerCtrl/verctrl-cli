@@ -1,6 +1,6 @@
 {
   "name": "verctrl",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Test every change to your AI agent on real conversations before you ship it. See what got better and what broke, checked against plain-English rules.",
   "keywords": [
     "ai",
@@ -26,7 +26,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "verctrl": "./dist/cli.js"
+    "verctrl": "dist/cli.js"
   },
   "files": [
     "dist"

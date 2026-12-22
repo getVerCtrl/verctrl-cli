@@ -26,13 +26,19 @@ export function thinkingLevelFor(req: Pick<LlmRequest, 'purpose' | 'params'>): T
   return req.purpose && OWN_ROLES.has(req.purpose) ? ThinkingLevel.LOW : undefined;
 }
 
-export function googleProvider(opts: { apiKey?: string; baseUrl?: string } = {}): ProviderClient {
+export function googleProvider(
+  opts: { apiKey?: string; baseUrl?: string; retryDelay?: number } = {},
+): ProviderClient {
   let ai: GoogleGenAI | null = null;
   const get = () => {
     ai ??= new GoogleGenAI({
       // || not ??: a key left empty in an env file (GOOGLE_API_KEY=) counts as unset.
       apiKey: opts.apiKey || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || '',
-      ...(opts.baseUrl ? { httpOptions: { baseUrl: opts.baseUrl } } : {}),
+      // Unlike the other SDKs, this one retries only when asked: a busy moment (429, 5xx) must not end a run.
+      httpOptions: {
+        ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
+        retryOptions: { attempts: 5, initialDelay: opts.retryDelay ?? 1, maxDelay: 20 },
+      },
     });
     return ai;
   };

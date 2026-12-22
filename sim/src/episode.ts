@@ -6,7 +6,14 @@ import {
   type Scenario,
   sha256Hex,
 } from '@verctrl/core';
-import { BudgetExceededError, type CacheStore, type LlmClient, type LlmRequest } from '@verctrl/llm';
+import {
+  BudgetExceededError,
+  type CacheStore,
+  type LlmClient,
+  type LlmRequest,
+  MissingCredentialsError,
+  ReplayMissError,
+} from '@verctrl/llm';
 import { type VerifyOptions, verifyAll } from '@verctrl/rules';
 import { Counterparty, EpisodeWorld, type WorldOptions } from '@verctrl/world';
 import type { AgentRuntime } from './runtime.js';
@@ -82,7 +89,13 @@ export async function runEpisode(spec: EpisodeSpec): Promise<Episode> {
       results = await verifyAll(spec.rules, rec.transcript, spec.verify);
     } catch (e) {
       if (e instanceof BudgetExceededError) throw new BudgetStop(e.message);
-      throw e;
+      // A setup problem would hit every situation: stop. A failed judge call costs only this one.
+      if (e instanceof MissingCredentialsError || e instanceof ReplayMissError) throw e;
+      rec = {
+        ...rec,
+        status: 'error',
+        error: `checking the rules failed: ${e instanceof Error ? e.message : String(e)}`,
+      };
     }
   }
 
