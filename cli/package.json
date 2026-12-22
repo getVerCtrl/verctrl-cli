@@ -1,7 +1,7 @@
 {
   "name": "verctrl",
   "version": "0.1.1",
-  "description": "Version control and rehearsals for AI agents.",
+  "description": "Test every change to your AI agent on real conversations before you ship it. See what got better and what broke, checked against plain-English rules.",
   "keywords": [
     "ai",
     "agents",
