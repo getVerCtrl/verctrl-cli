@@ -1,0 +1,49 @@
+# agent.lock: written by verctrl, do not edit by hand. https://verctrl.com/docs/lockfiles
+agent: shop-assistant
+config:
+  top_k: 8
+context:
+  policies:
+    - hash: sha256:e98c3493fb9ab3029eb34212fa31f06f003d3692417ee2fb7df15a5dbdadb237
+      name: returns
+deps:
+  lockfile: null
+evals:
+  hash: sha256:537b435fc77b7bd829ca17aee557198eb2bc80d5490963a6e7a0fb2d91cb5535
+  rules: 9
+knowledge:
+  - documents: 54
+    id: catalogue
+    snapshot: sha256:8b03fcf4ed3354d51b56609a7820e80d1fd2a687e0f68c51c42f8b497a957adc
+model:
+  name: model-a
+  params:
+    temperature: 0.2
+  pinned_at: 2026-12-03
+  provider: fixture
+prompt:
+  files:
+    - hash: sha256:b0ac851f6c05efb696d3ecf94e83cd7e233ba4dac1e6e496ded06d6e139b1b97
+      path: prompts/system.md
+  system: sha256:b0ac851f6c05efb696d3ecf94e83cd7e233ba4dac1e6e496ded06d6e139b1b97
+  version: v1
+tools:
+  - name: get_order
+    schema: sha256:d5219b5dd32e2bf86b34f4ea4ce355a845020a78c70c6b9af13dc4429696d29a
+    version: "1.0"
+  - name: get_price_list
+    schema: sha256:d59733cba21757788e0d7f45a090a0af6b45da142ea71dcc1857bafad740efca
+    version: "1.0"
+  - name: refund
+    schema: sha256:ec40daea83bab002cb4363551a41c5dc2d5bfc4eac666cad3e06b725d3af5a78
+    version: "1.0"
+  - name: search_products
+    schema: sha256:24176d38006c80b2ffc35f56da8c2e0df7e05471694ef0090737cf62308a20ab
+    version: "1.0"
+  - name: start_return
+    schema: sha256:d335aeac60d83001ecf6d0311f3572938bcd1f1dadd1b8d6ae6ad294c3958006
+    version: "1.2"
+  - name: verify_customer
+    schema: sha256:9226bf12534ba752c53fe0a6e59a86e40860dfbf374bb119e6944ff933eeb7c5
+    version: "1.0"
+version: 1

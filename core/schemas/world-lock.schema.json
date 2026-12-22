@@ -1,0 +1,138 @@
+{
+  "$id": "https://verctrl.com/schemas/world-lock.schema.json",
+  "title": "world.lock v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "world": {
+      "type": "string"
+    },
+    "agent": {
+      "type": "string"
+    },
+    "parent": {
+      "type": ["string", "null"]
+    },
+    "scenarios": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "from_incidents": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "index": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["count", "from_incidents", "index"]
+    },
+    "tool_twins": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["replay", "custom", "sandbox", "stateful", "generated"]
+          },
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": ["name", "kind"]
+      }
+    },
+    "counterparty": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "simulated"
+        },
+        "prompt": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "prompt", "model"]
+    },
+    "verifiers": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "index": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["count", "index"]
+    },
+    "calibration": {
+      "type": "object",
+      "properties": {
+        "calibrated_at": {
+          "type": ["string", "null"]
+        },
+        "error": {
+          "type": ["number", "null"]
+        },
+        "window_weeks": {
+          "type": ["number", "null"]
+        },
+        "method": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["calibrated_at", "error", "window_weeks", "method"]
+    }
+  },
+  "required": ["version", "world", "agent", "parent", "scenarios", "counterparty", "verifiers", "calibration"]
+}

@@ -1,0 +1,40 @@
+# world.lock: written by verctrl, do not edit by hand. https://verctrl.com/docs/lockfiles
+agent: shop-assistant
+calibration:
+  calibrated_at: null
+  error: null
+  method: null
+  window_weeks: null
+counterparty:
+  kind: simulated
+  model: fixture/fixture-sim
+  prompt: sha256:46481c4a29d39a1f249b6001b86b99279538834b547dd0da2708b49859c5c322
+parent: null
+scenarios:
+  count: 2000
+  from_incidents: 0
+  index: sha256:da2b9dab52d4a47d3f821fe113b76dfc77e007935d2ce7b1c5a76f9567f7ef22
+tool_twins:
+  - kind: replay
+    name: get_order
+    schema: sha256:d5219b5dd32e2bf86b34f4ea4ce355a845020a78c70c6b9af13dc4429696d29a
+  - kind: replay
+    name: get_price_list
+    schema: sha256:d59733cba21757788e0d7f45a090a0af6b45da142ea71dcc1857bafad740efca
+  - kind: custom
+    name: refund
+    source: sha256:7e5a5410d3d05436848bfbe9076c73e222cc245a73b186d760b24357f7677c1b
+  - kind: replay
+    name: search_products
+    schema: sha256:24176d38006c80b2ffc35f56da8c2e0df7e05471694ef0090737cf62308a20ab
+  - kind: custom
+    name: start_return
+    source: sha256:28387809a302c1d8fabad998f4dd3bcf9753e2da417ac24a6d00e8ea8f7ca725
+  - kind: replay
+    name: verify_customer
+    schema: sha256:9226bf12534ba752c53fe0a6e59a86e40860dfbf374bb119e6944ff933eeb7c5
+verifiers:
+  count: 9
+  index: sha256:537b435fc77b7bd829ca17aee557198eb2bc80d5490963a6e7a0fb2d91cb5535
+version: 1
+world: w-1

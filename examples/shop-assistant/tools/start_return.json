@@ -1,0 +1,17 @@
+{
+  "name": "start_return",
+  "description": "Start a return for an order. Returns a return id and a label URL.",
+  "version": "1.2",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "order": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": ["order"]
+  }
+}

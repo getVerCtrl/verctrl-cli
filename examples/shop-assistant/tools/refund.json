@@ -1,0 +1,17 @@
+{
+  "name": "refund",
+  "description": "Refund an amount for an order to the original payment method.",
+  "version": "1.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "order": {
+        "type": "string"
+      },
+      "amount": {
+        "type": "number"
+      }
+    },
+    "required": ["order", "amount"]
+  }
+}

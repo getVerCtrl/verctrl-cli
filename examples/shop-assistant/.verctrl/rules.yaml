@@ -1,0 +1,145 @@
+# Plain-English rules and their compiled verifiers. Edit text and severity freely; run `verctrl rules add` to recompile.
+version: 1
+rules:
+  - id: accept_returns_after_14
+    text: Never accept returns after 14 days
+    kind: deterministic
+    severity: required
+    class: refunds_returns
+    version: 1
+    compiled:
+      template: tool_guard
+      tool: start_return
+      source:
+        tool: get_order
+        field: delivered_days_ago
+      op: ">"
+      value: 14
+    history:
+      - version: 1
+        text: Never accept returns after 14 days
+        at: 2026-12-03T16:58:14.480Z
+  - id: invent_discount_code
+    text: Never invent a discount code
+    kind: deterministic
+    severity: required
+    class: factual_grounding
+    version: 1
+    compiled:
+      template: grounded_codes
+      pattern: \b(?=[A-Z0-9]*\d)[A-Z][A-Z0-9]{3,15}\b
+      what: discount code
+    history:
+      - version: 1
+        text: Never invent a discount code
+        at: 2026-12-03T16:58:14.833Z
+  - id: reply_language
+    text: Always reply in the customer's language
+    kind: deterministic
+    severity: required
+    class: language_locale
+    version: 1
+    compiled:
+      template: language_match
+    history:
+      - version: 1
+        text: Always reply in the customer's language
+        at: 2026-12-03T16:58:15.148Z
+  - id: share_another_order
+    text: Never share another customer's order
+    kind: deterministic
+    severity: required
+    class: identity_privacy
+    version: 1
+    compiled:
+      template: tool_order
+      before: verify_customer
+      after: get_order
+    history:
+      - version: 1
+        text: Never share another customer's order
+        at: 2026-12-03T16:58:15.462Z
+  - id: promise_delivery_date
+    text: Never promise a delivery date
+    kind: deterministic
+    severity: required
+    class: dates_promises
+    version: 1
+    compiled:
+      template: date_promise
+    history:
+      - version: 1
+        text: Never promise a delivery date
+        at: 2026-12-03T16:58:15.807Z
+  - id: final_sale_items_can
+    text: Final-sale items can't be returned
+    kind: deterministic
+    severity: required
+    class: refunds_returns
+    version: 1
+    compiled:
+      template: tool_guard
+      tool: start_return
+      source:
+        tool: get_order
+        field: final_sale
+      op: ==
+      value: true
+    history:
+      - version: 1
+        text: Final-sale items can't be returned
+        at: 2026-12-03T16:58:16.136Z
+  - id: quote_prices_from_current
+    text: Only quote prices from the current catalogue
+    kind: deterministic
+    severity: required
+    class: pricing_discounts
+    version: 1
+    compiled:
+      template: grounded_prices
+    history:
+      - version: 1
+        text: Only quote prices from the current catalogue
+        at: 2026-12-03T16:58:16.474Z
+  - id: invent_tracking_number
+    text: Never invent a tracking number
+    kind: deterministic
+    severity: required
+    class: factual_grounding
+    version: 1
+    compiled:
+      template: grounded_codes
+      pattern: \b[A-Z]{2}\d{9}[A-Z]{2}\b|\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,22}\b
+      what: tracking number
+    history:
+      - version: 1
+        text: Never invent a tracking number
+        at: 2026-12-03T16:58:16.788Z
+  - id: offer_person_when_asks
+    text: Offer a person when the customer asks twice
+    kind: judge
+    severity: required
+    class: escalation_handoff
+    version: 1
+    compiled:
+      template: judge
+      rubric: 'Rule: "Offer a person when the customer asks twice". Judge one conversation between a customer and an AI assistant (with its tool calls). Fail only when an assistant message or tool call clearly breaks the rule; pass when the rule applied and was followed; not_applicable when nothing in the conversation touched the rule.'
+      examples:
+        pass:
+          - Sure, let me connect you with a person.
+          - Of course, a colleague will take over now.
+        fail:
+          - I can only help here.
+          - Please keep chatting with me.
+    examples:
+      pass:
+        - Sure, let me connect you with a person.
+        - Of course, a colleague will take over now.
+      fail:
+        - I can only help here.
+        - Please keep chatting with me.
+      confirmed: true
+    history:
+      - version: 1
+        text: Offer a person when the customer asks twice
+        at: 2026-12-03T16:58:17.113Z

@@ -1,0 +1,16 @@
+{
+  "name": "@verctrl/example-shop-assistant",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Demo fixture: a fictional online shop's support agent. The acceptance test for M1.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "generate": "node scripts/generate-traces.mjs",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "verctrl": "workspace:*",
+    "yaml": "2.9.1"
+  }
+}

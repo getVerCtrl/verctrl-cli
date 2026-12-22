@@ -1,0 +1,26 @@
+{
+  "name": "@verctrl/rules",
+  "version": "0.0.0",
+  "description": "Rule compiler: deterministic templates and judge, starter library.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@verctrl/core": "workspace:*",
+    "@verctrl/llm": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

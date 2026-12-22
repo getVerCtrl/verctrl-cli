@@ -1,0 +1,5 @@
+traces/
+.verctrl/scenarios/
+.verctrl/blobs/
+.verctrl/cache/
+.verctrl/runs/

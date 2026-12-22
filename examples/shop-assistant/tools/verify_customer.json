@@ -1,0 +1,14 @@
+{
+  "name": "verify_customer",
+  "description": "Verify the customer by the email address on their account. Returns whether they are verified and the order numbers on the account.",
+  "version": "1.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "email": {
+        "type": "string"
+      }
+    },
+    "required": ["email"]
+  }
+}

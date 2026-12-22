@@ -1,0 +1,69 @@
+{
+  "name": "verctrl",
+  "version": "0.1.0",
+  "description": "Version control and rehearsals for AI agents.",
+  "keywords": [
+    "ai",
+    "agents",
+    "llm",
+    "evals",
+    "testing",
+    "regression",
+    "prompt",
+    "ci"
+  ],
+  "homepage": "https://verctrl.com/docs/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getVerCtrl/verctrl-cli.git",
+    "directory": "cli"
+  },
+  "bugs": {
+    "url": "https://github.com/getVerCtrl/verctrl-cli/issues",
+    "email": "hello@verctrl.com"
+  },
+  "author": "verCtrl <hello@verctrl.com> (https://verctrl.com)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "verctrl": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@verctrl/adapters": "workspace:*",
+    "@verctrl/core": "workspace:*",
+    "@verctrl/llm": "workspace:*",
+    "@verctrl/redact": "workspace:*",
+    "@verctrl/report": "workspace:*",
+    "@verctrl/rules": "workspace:*",
+    "@verctrl/sim": "workspace:*",
+    "@verctrl/world": "workspace:*",
+    "tsup": "9.0.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.16.0",
+    "@google/genai": "3.7.0",
+    "commander": "15.1.0",
+    "csv-parse": "7.0.3",
+    "esbuild": "0.28.2",
+    "libphonenumber-js": "1.13.18",
+    "openai": "7.69.0",
+    "p-limit": "7.3.3",
+    "picocolors": "1.1.1",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "2.1.2"
+  }
+}

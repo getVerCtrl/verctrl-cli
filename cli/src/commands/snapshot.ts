@@ -1,0 +1,328 @@
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import {
+  type AgentLock,
+  canonicalYaml,
+  changeTypes,
+  type DiffEntry,
+  editSize,
+  hashValue,
+  shortHash,
+  structuralDiff,
+  WorldLock,
+} from '@verctrl/core';
+import { parse } from 'yaml';
+import type { Ctx } from '../context.js';
+import { git, loadConfig, loadRules, type Repo, UsageError, writeFileEnsured } from '../repo.js';
+import {
+  buildSnapshot,
+  findSnapshot,
+  readLockFrom,
+  resolveSource,
+  type SnapshotSource,
+  snapshotIndex,
+  storeSnapshot,
+  workingTree,
+} from '../snapshot.js';
+
+export const LOCK_HEADER =
+  '# agent.lock: written by verctrl, do not edit by hand. https://verctrl.com/docs/lockfiles\n';
+
+export async function currentLock(repo: Repo): Promise<AgentLock | null> {
+  return readLockFrom(workingTree(repo));
+}
+
+export async function buildWorking(repo: Repo) {
+  const config = await loadConfig(repo);
+  const rules = await loadRules(repo);
+  const prev = await currentLock(repo);
+  return { config, rules, built: await buildSnapshot(workingTree(repo), config, rules, prev) };
+}
+
+export async function commitSnapshot(
+  repo: Repo,
+  ctx: Ctx,
+  opts: { message?: string; gitCommit?: boolean },
+): Promise<void> {
+  const { built } = await buildWorking(repo);
+  const prev = await currentLock(repo);
+  const prevHash = prev ? hashValue(prev) : null;
+  for (const w of built.warnings) ctx.log(ctx.c.worse(`warning: ${w}`));
+  await writeFileEnsured(repo.path('agent.lock'), LOCK_HEADER + canonicalYaml(built.lock));
+  let commit: string | undefined;
+  if (opts.gitCommit && opts.message && repo.git) {
+    const paths = [
+      'agent.lock',
+      '.verctrl/config.yaml',
+      '.verctrl/rules.yaml',
+      '.verctrl/twins',
+      'world.lock',
+      ...Object.keys(built.files),
+    ].filter((p) => !p.includes('#') && existsSync(repo.path(p)));
+    await git(repo.root, ['add', '--', ...paths]);
+    const staged = await git(repo.root, ['diff', '--cached', '--name-only']);
+    if (staged) {
+      await git(repo.root, ['commit', '-m', opts.message]);
+      commit = await git(repo.root, ['rev-parse', 'HEAD']);
+    }
+  }
+  await storeSnapshot(repo, built, opts.message ?? '', commit);
+  const changed = prevHash !== built.hash;
+  ctx.log(
+    `${changed ? 'snapshot' : 'unchanged'} agent@${shortHash(built.hash)}${prevHash && changed ? ` (was agent@${shortHash(prevHash)})` : ''}${commit ? `  git ${commit.slice(0, 7)}` : ''}`,
+  );
+  if (prev && changed)
+    for (const line of describeDiff(structuralDiff(prev, built.lock))) ctx.log(`  ${line}`);
+  ctx.result({
+    hash: built.hash,
+    short: shortHash(built.hash),
+    changed,
+    previous: prevHash,
+    git_commit: commit ?? null,
+    warnings: built.warnings,
+    lock: built.lock,
+  });
+}
+
+/** Plain-English lines for a lockfile diff, used by status, diff and the report. */
+export function describeDiff(diff: DiffEntry[]): string[] {
+  const out: string[] = [];
+  const val = (v: unknown) =>
+    typeof v === 'string' && v.startsWith('sha256:') ? shortHash(v) : JSON.stringify(v);
+  const seen = new Set<string>();
+  for (const d of diff) {
+    const top = d.path.split(/[.[]/)[0] ?? d.path;
+    if (top === 'model') {
+      if (d.path === 'model.pinned_at') continue;
+      out.push(`model ${d.path.replace('model.', '')}: ${val(d.before)} → ${val(d.after)}`);
+    } else if (top === 'prompt') {
+      if (seen.has('prompt')) continue;
+      seen.add('prompt');
+      const v = diff.find((x) => x.path === 'prompt.version');
+      out.push(`prompt edited${v ? ` (${v.before} → ${v.after})` : ''}`);
+    } else if (top === 'tools') {
+      const name = /\[([^\]]+)\]/.exec(d.path)?.[1] ?? '';
+      if (seen.has(`tool:${name}`)) continue;
+      seen.add(`tool:${name}`);
+      out.push(
+        d.kind === 'added' && !d.path.includes('].')
+          ? `tool ${name} added`
+          : d.kind === 'removed' && !d.path.includes('].')
+            ? `tool ${name} removed`
+            : `tool ${name} changed`,
+      );
+    } else if (top === 'knowledge') {
+      const name = /\[([^\]]+)\]/.exec(d.path)?.[1] ?? '';
+      if (seen.has(`k:${name}`)) continue;
+      seen.add(`k:${name}`);
+      const docs = diff.find((x) => x.path === `knowledge[${name}].documents`);
+      out.push(`knowledge ${name} updated${docs ? ` (${docs.before} → ${docs.after} documents)` : ''}`);
+    } else if (top === 'context') {
+      const name = /\[([^\]]+)\]/.exec(d.path)?.[1] ?? '';
+      out.push(`policy ${name} ${d.kind === 'changed' ? 'changed' : d.kind}`);
+    } else if (top === 'config') {
+      out.push(`config ${d.path.replace('config.', '')}: ${val(d.before)} → ${val(d.after)}`);
+    } else if (top === 'deps') {
+      out.push('dependencies changed');
+    } else if (top === 'evals') {
+      if (seen.has('evals')) continue;
+      seen.add('evals');
+      const n = diff.find((x) => x.path === 'evals.rules');
+      out.push(`rules changed${n ? ` (${n.before} → ${n.after})` : ''}`);
+    } else {
+      out.push(`${d.path} ${d.kind}`);
+    }
+  }
+  return out;
+}
+
+export async function statusCommand(repo: Repo, ctx: Ctx): Promise<void> {
+  const { built } = await buildWorking(repo);
+  const committed = await currentLock(repo);
+  if (!committed) {
+    ctx.log('no agent.lock yet. Run `verctrl commit -m "first snapshot"`.');
+    ctx.result({ committed: null, working: built.hash, changes: [] });
+    return;
+  }
+  const lines = describeDiff(structuralDiff(committed, built.lock));
+  ctx.log(
+    `agent@${shortHash(hashValue(committed))} ${lines.length ? `→ working tree agent@${shortHash(built.hash)}` : '(working tree matches)'}`,
+  );
+  for (const l of lines) ctx.log(`  ${l}`);
+  if (!lines.length) ctx.log('  nothing changed since the last snapshot');
+  for (const w of built.warnings) ctx.log(ctx.c.worse(`  warning: ${w}`));
+  ctx.result({ committed: hashValue(committed), working: built.hash, changes: lines });
+}
+
+export async function branchCommand(repo: Repo, ctx: Ctx, name: string): Promise<void> {
+  if (!repo.git)
+    throw new UsageError('verctrl branch maps to git branches; this directory is not a git repository');
+  await git(repo.root, ['checkout', '-b', name]);
+  ctx.log(`on new branch ${name}`);
+  ctx.result({ branch: name });
+}
+
+async function lockFor(repo: Repo, ref: string): Promise<{ lock: AgentLock; source: SnapshotSource }> {
+  if (ref === '' || ref === 'working' || ref === '.') {
+    const { built } = await buildWorking(repo);
+    return { lock: built.lock, source: workingTree(repo) };
+  }
+  const { source, lock } = await resolveSource(repo, ref);
+  if (lock) return { lock, source };
+  throw new UsageError(`${ref} has no agent.lock`);
+}
+
+export async function diffCommand(repo: Repo, ctx: Ctx, spec: string, other?: string): Promise<void> {
+  const [a, b] =
+    other !== undefined ? [spec, other] : spec.includes('...') ? spec.split('...') : [spec, 'working'];
+  const A = await lockFor(repo, a ?? '');
+  const B = await lockFor(repo, b ?? 'working');
+  const diff = structuralDiff(A.lock, B.lock);
+  const promptA = (await Promise.all(A.lock.prompt.files.map((f) => A.source.read(f.path)))).join('\n');
+  const promptB = (await Promise.all(B.lock.prompt.files.map((f) => B.source.read(f.path)))).join('\n');
+  const types = changeTypes(A.lock, B.lock, { prompt: editSize(promptA, promptB) });
+  ctx.log(`agent@${shortHash(hashValue(A.lock))} → agent@${shortHash(hashValue(B.lock))}`);
+  for (const l of describeDiff(diff)) ctx.log(`  ${l}`);
+  if (!diff.length) ctx.log('  identical');
+  if (types.length)
+    ctx.log(
+      ctx.c.dim(`  change types: ${types.map((t) => t.type + (t.size ? `:${t.size}` : '')).join(', ')}`),
+    );
+  // Worlds, when both sides have one.
+  const wa = await A.source.read('world.lock');
+  const wb = await B.source.read('world.lock');
+  let worldDiff: DiffEntry[] = [];
+  if (wa && wb) {
+    worldDiff = structuralDiff(WorldLock.parse(parse(wa)), WorldLock.parse(parse(wb)));
+    if (worldDiff.length) {
+      ctx.log('world:');
+      for (const d of worldDiff) ctx.log(`  ${d.path} ${d.kind}`);
+    }
+  }
+  ctx.result({
+    a: hashValue(A.lock),
+    b: hashValue(B.lock),
+    diff,
+    change_types: types,
+    world_diff: worldDiff,
+  });
+}
+
+export function explainLock(lock: AgentLock): string[] {
+  const L = [
+    `${lock.agent} uses ${lock.model.provider} model ${lock.model.name} (pinned ${lock.model.pinned_at})${
+      Object.keys(lock.model.params).length
+        ? ` with ${Object.entries(lock.model.params)
+            .map(([k, v]) => `${k} ${JSON.stringify(v)}`)
+            .join(', ')}`
+        : ''
+    }.`,
+    `Its instructions are at version ${lock.prompt.version}${lock.prompt.files.length ? `, from ${lock.prompt.files.map((f) => f.path).join(', ')}` : ''}.`,
+    lock.tools.length
+      ? `It can use ${lock.tools.length} tool${lock.tools.length === 1 ? '' : 's'}: ${lock.tools.map((t) => `${t.name}@${t.version}`).join(', ')}.`
+      : 'It has no tools.',
+  ];
+  if (lock.knowledge.length)
+    L.push(`It knows ${lock.knowledge.map((k) => `${k.id} (${k.documents} documents)`).join(', ')}.`);
+  if (lock.context.policies.length)
+    L.push(`Policies: ${lock.context.policies.map((p) => p.name).join(', ')}.`);
+  if (Object.keys(lock.config).length)
+    L.push(
+      `Config: ${Object.entries(lock.config)
+        .map(([k, v]) => `${k} ${JSON.stringify(v)}`)
+        .join(', ')}.`,
+    );
+  L.push(`It is checked against ${lock.evals.rules} rule${lock.evals.rules === 1 ? '' : 's'}.`);
+  return L;
+}
+
+export async function explainCommand(repo: Repo, ctx: Ctx, ref: string): Promise<void> {
+  if (/^w-\d+$/.test(ref) || ref === 'world') {
+    const raw = await readFile(repo.path('world.lock'), 'utf8').catch(() => null);
+    if (!raw) throw new UsageError('no world.lock. Run `verctrl world build`.');
+    const w = WorldLock.parse(parse(raw));
+    const lines = [
+      `World ${w.world} for ${w.agent}${w.parent ? ` (built on ${w.parent})` : ''}: ${w.scenarios.count} scenarios, ${w.scenarios.from_incidents} from incidents.`,
+      `Tools answer by: ${w.tool_twins.map((t) => `${t.name} ${t.kind}`).join(', ') || 'none'}.`,
+      `Customers are simulated by ${w.counterparty.model}. ${w.verifiers.count} verifiers.`,
+      w.calibration.calibrated_at
+        ? `Calibrated ${w.calibration.calibrated_at}, error ${((w.calibration.error ?? 0) * 100).toFixed(1)}%.`
+        : 'Not calibrated yet.',
+    ];
+    for (const l of lines) ctx.log(l);
+    ctx.result({ world: w, explanation: lines });
+    return;
+  }
+  const { lock } = await lockFor(repo, ref);
+  const lines = explainLock(lock);
+  ctx.log(`agent@${shortHash(hashValue(lock))}`);
+  for (const l of lines) ctx.log(`  ${l}`);
+  ctx.result({ hash: hashValue(lock), lock, explanation: lines });
+}
+
+export async function checkoutCommand(repo: Repo, ctx: Ctx, ref: string): Promise<void> {
+  const m = await findSnapshot(repo, ref);
+  let lock: AgentLock;
+  const restored: string[] = [];
+  if (m) {
+    const { blobSource } = await import('../snapshot.js');
+    const src = blobSource(repo, m);
+    // `path#name` entries are values read from a source file; the file itself is stored and restored.
+    for (const p of Object.keys(m.files).filter((f) => !f.includes('#'))) {
+      const content = await src.read(p);
+      if (content !== null) {
+        await writeFileEnsured(repo.path(p), content);
+        restored.push(p);
+      }
+    }
+    lock = m.lock;
+  } else {
+    if (!repo.git) throw new UsageError(`no snapshot ${ref}`);
+    const { source, lock: l } = await resolveSource(repo, ref);
+    if (!l) throw new UsageError(`${ref} has no agent.lock`);
+    for (const f of [...new Set(l.prompt.files.map((x) => x.path.split('#')[0] as string))]) {
+      const c = await source.read(f);
+      if (c !== null) {
+        await writeFileEnsured(repo.path(f), c);
+        restored.push(f);
+      }
+    }
+    const config = await loadConfig(repo);
+    for (const pattern of [
+      ...config.components.tools.map((t) => t.split('#')[0] as string),
+      ...config.components.context,
+      ...config.components.knowledge.map((k) => k.path),
+    ]) {
+      for (const p of await source.list(pattern)) {
+        const c = await source.read(p);
+        if (c !== null) {
+          await writeFileEnsured(repo.path(p), c);
+          restored.push(p);
+        }
+      }
+    }
+    lock = l;
+  }
+  await writeFileEnsured(repo.path('agent.lock'), LOCK_HEADER + canonicalYaml(lock));
+  ctx.log(
+    `restored agent@${shortHash(hashValue(lock))}: ${restored.length} file${restored.length === 1 ? '' : 's'}`,
+  );
+  if (lock.model.name.startsWith('$')) ctx.log(ctx.c.dim(`  model comes from ${lock.model.name}`));
+  else
+    ctx.log(
+      ctx.c.dim(
+        `  model pinned to ${lock.model.provider}/${lock.model.name}: set it in your environment if it comes from an env var`,
+      ),
+    );
+  ctx.result({ hash: hashValue(lock), restored });
+}
+
+export async function rollbackCommand(repo: Repo, ctx: Ctx): Promise<void> {
+  const cur = await currentLock(repo);
+  const index = await snapshotIndex(repo);
+  const curHash = cur ? hashValue(cur) : null;
+  const i = curHash ? index.map((e) => e.hash).lastIndexOf(curHash) : -1;
+  const prev = i > 0 ? index[i - 1] : index.at(-2);
+  if (!prev) throw new UsageError('there is no earlier snapshot to roll back to');
+  await checkoutCommand(repo, ctx, prev.hash);
+}

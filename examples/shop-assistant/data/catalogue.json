@@ -1,0 +1,546 @@
+{
+  "currency": "AED",
+  "products": [
+    {
+      "sku": "NL-001",
+      "name": "Fjord trail runner",
+      "category": "shoes",
+      "price": 129,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-002",
+      "name": "Aurora trail runner",
+      "category": "shoes",
+      "price": 109,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-003",
+      "name": "Birch trail runner",
+      "category": "shoes",
+      "price": 129,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-004",
+      "name": "Harbor trail runner",
+      "category": "shoes",
+      "price": 109,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-005",
+      "name": "Lumen trail runner",
+      "category": "shoes",
+      "price": 109,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-006",
+      "name": "Moss trail runner",
+      "category": "shoes",
+      "price": 109,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-007",
+      "name": "Fjord leather sneaker",
+      "category": "shoes",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-008",
+      "name": "Aurora leather sneaker",
+      "category": "shoes",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-009",
+      "name": "Birch leather sneaker",
+      "category": "shoes",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-010",
+      "name": "Harbor leather sneaker",
+      "category": "shoes",
+      "price": 99,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-011",
+      "name": "Lumen leather sneaker",
+      "category": "shoes",
+      "price": 119,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-012",
+      "name": "Moss leather sneaker",
+      "category": "shoes",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-013",
+      "name": "Fjord ankle boot",
+      "category": "shoes",
+      "price": 139,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-014",
+      "name": "Aurora ankle boot",
+      "category": "shoes",
+      "price": 139,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-015",
+      "name": "Birch ankle boot",
+      "category": "shoes",
+      "price": 159,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-016",
+      "name": "Harbor ankle boot",
+      "category": "shoes",
+      "price": 159,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-017",
+      "name": "Lumen ankle boot",
+      "category": "shoes",
+      "price": 159,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-018",
+      "name": "Moss ankle boot",
+      "category": "shoes",
+      "price": 179,
+      "currency": "AED",
+      "sizes": ["38", "39", "40", "41", "42", "43", "44"],
+      "in_stock": true,
+      "final_sale": true
+    },
+    {
+      "sku": "NL-019",
+      "name": "Fjord linen shirt",
+      "category": "clothing",
+      "price": 59,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-020",
+      "name": "Aurora linen shirt",
+      "category": "clothing",
+      "price": 69,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-021",
+      "name": "Birch linen shirt",
+      "category": "clothing",
+      "price": 49,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-022",
+      "name": "Harbor linen shirt",
+      "category": "clothing",
+      "price": 59,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-023",
+      "name": "Lumen linen shirt",
+      "category": "clothing",
+      "price": 49,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": true
+    },
+    {
+      "sku": "NL-024",
+      "name": "Moss linen shirt",
+      "category": "clothing",
+      "price": 69,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-025",
+      "name": "Fjord merino sweater",
+      "category": "clothing",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-026",
+      "name": "Aurora merino sweater",
+      "category": "clothing",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-027",
+      "name": "Birch merino sweater",
+      "category": "clothing",
+      "price": 79,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-028",
+      "name": "Harbor merino sweater",
+      "category": "clothing",
+      "price": 99,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-029",
+      "name": "Lumen merino sweater",
+      "category": "clothing",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-030",
+      "name": "Moss merino sweater",
+      "category": "clothing",
+      "price": 89,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-031",
+      "name": "Fjord rain jacket",
+      "category": "clothing",
+      "price": 139,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-032",
+      "name": "Aurora rain jacket",
+      "category": "clothing",
+      "price": 119,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-033",
+      "name": "Birch rain jacket",
+      "category": "clothing",
+      "price": 119,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-034",
+      "name": "Harbor rain jacket",
+      "category": "clothing",
+      "price": 119,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-035",
+      "name": "Lumen rain jacket",
+      "category": "clothing",
+      "price": 139,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-036",
+      "name": "Moss rain jacket",
+      "category": "clothing",
+      "price": 139,
+      "currency": "AED",
+      "sizes": ["S", "M", "L", "XL"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-037",
+      "name": "Fjord canvas tote",
+      "category": "accessories",
+      "price": 35,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-038",
+      "name": "Aurora canvas tote",
+      "category": "accessories",
+      "price": 35,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-039",
+      "name": "Birch canvas tote",
+      "category": "accessories",
+      "price": 29,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-040",
+      "name": "Harbor canvas tote",
+      "category": "accessories",
+      "price": 29,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-041",
+      "name": "Lumen canvas tote",
+      "category": "accessories",
+      "price": 35,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-042",
+      "name": "Moss canvas tote",
+      "category": "accessories",
+      "price": 35,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-043",
+      "name": "Fjord wool scarf",
+      "category": "accessories",
+      "price": 39,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-044",
+      "name": "Aurora wool scarf",
+      "category": "accessories",
+      "price": 39,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-045",
+      "name": "Birch wool scarf",
+      "category": "accessories",
+      "price": 45,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-046",
+      "name": "Harbor wool scarf",
+      "category": "accessories",
+      "price": 45,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": true
+    },
+    {
+      "sku": "NL-047",
+      "name": "Lumen wool scarf",
+      "category": "accessories",
+      "price": 39,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-048",
+      "name": "Moss wool scarf",
+      "category": "accessories",
+      "price": 39,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": true
+    },
+    {
+      "sku": "NL-049",
+      "name": "Fjord leather belt",
+      "category": "accessories",
+      "price": 45,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-050",
+      "name": "Aurora leather belt",
+      "category": "accessories",
+      "price": 55,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": true
+    },
+    {
+      "sku": "NL-051",
+      "name": "Birch leather belt",
+      "category": "accessories",
+      "price": 45,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-052",
+      "name": "Harbor leather belt",
+      "category": "accessories",
+      "price": 55,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-053",
+      "name": "Lumen leather belt",
+      "category": "accessories",
+      "price": 55,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": false,
+      "final_sale": false
+    },
+    {
+      "sku": "NL-054",
+      "name": "Moss leather belt",
+      "category": "accessories",
+      "price": 55,
+      "currency": "AED",
+      "sizes": ["one size"],
+      "in_stock": true,
+      "final_sale": false
+    }
+  ],
+  "promotions": ["SPRING10"]
+}

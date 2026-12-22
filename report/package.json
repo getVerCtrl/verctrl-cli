@@ -1,0 +1,28 @@
+{
+  "name": "@verctrl/report",
+  "version": "0.0.0",
+  "description": "report.json schema, self-contained report.html and terminal renderer.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@verctrl/core": "workspace:*",
+    "@verctrl/llm": "workspace:*",
+    "@verctrl/sim": "workspace:*",
+    "picocolors": "1.1.1",
+    "zod": "4.6.7"
+  }
+}

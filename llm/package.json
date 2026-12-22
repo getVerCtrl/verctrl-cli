@@ -1,0 +1,28 @@
+{
+  "name": "@verctrl/llm",
+  "version": "0.0.0",
+  "description": "Provider-agnostic model client with recording, caching and cost accounting.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.16.0",
+    "@google/genai": "3.7.0",
+    "@verctrl/core": "workspace:*",
+    "openai": "7.69.0",
+    "zod": "4.6.7"
+  }
+}

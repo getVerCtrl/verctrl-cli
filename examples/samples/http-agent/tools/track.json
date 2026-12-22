@@ -1,0 +1,5 @@
+{
+  "name": "track_parcel",
+  "description": "Parcel status by tracking id.",
+  "input_schema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+}

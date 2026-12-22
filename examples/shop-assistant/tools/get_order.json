@@ -1,0 +1,15 @@
+{
+  "name": "get_order",
+  "description": "Look up an order by its number. Returns status, items, delivery date, days since delivery, whether it is final sale, tracking number and delivery city.",
+  "version": "1.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Order number"
+      }
+    },
+    "required": ["id"]
+  }
+}

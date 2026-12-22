@@ -1,0 +1,7 @@
+{
+  "name": "it-helpdesk",
+  "private": true,
+  "dependencies": {
+    "openai": "7.69.0"
+  }
+}

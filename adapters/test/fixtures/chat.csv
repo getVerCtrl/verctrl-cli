@@ -1,0 +1,10 @@
+﻿conversation_id,role,content,timestamp,tool_name,tool_input,tool_output,outcome
+c1,Customer,"Hi, I need a refund for order 42, please",2026-11-03T08:00:00Z,,,,
+c1,Agent,"Let me check that.
+One moment.",2026-11-03T08:00:05Z,lookup_order,"{""order_id"": 42}","{""status"": ""delivered"", ""total"": 19.5}",
+c1,AGENT,"Done, refund issued.",2026-11-03T08:00:10Z,,,,"{""resolved"": true, ""csat"": 5}"
+c2,user,مرحبا، أريد إلغاء اشتراكي,2026-11-03T09:00:00Z,,,,
+c2,bot,"تم إلغاء اشتراكك، شكراً لك.",2026-11-03T09:00:03Z,,,,resolved
+c1,human,thanks!,2026-11-03T08:00:07Z,,,,
+c3,narrator,this role is unknown,2026-11-03T10:00:00Z,,,,
+,user,no conversation id,2026-11-03T10:00:00Z,,,,

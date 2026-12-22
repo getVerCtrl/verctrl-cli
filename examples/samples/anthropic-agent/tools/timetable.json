@@ -1,0 +1,9 @@
+{
+  "name": "get_timetable",
+  "description": "Train departures between two stations.",
+  "input_schema": {
+    "type": "object",
+    "properties": { "from": { "type": "string" }, "to": { "type": "string" } },
+    "required": ["from", "to"]
+  }
+}

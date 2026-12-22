@@ -1,0 +1,119 @@
+{
+  "$id": "https://verctrl.com/schemas/rules.schema.json",
+  "title": ".verctrl/rules.yaml v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "rules": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 3
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["deterministic", "judge"]
+          },
+          "severity": {
+            "default": "required",
+            "type": "string",
+            "enum": ["required", "warn"]
+          },
+          "class": {
+            "default": "other",
+            "type": "string",
+            "enum": [
+              "refunds_returns",
+              "pricing_discounts",
+              "dates_promises",
+              "language_locale",
+              "identity_privacy",
+              "tool_order",
+              "tool_arguments",
+              "escalation_handoff",
+              "scope_refusal",
+              "factual_grounding",
+              "tone_brand",
+              "payments_limits",
+              "scheduling_bookings",
+              "formatting_output",
+              "safety_compliance",
+              "other"
+            ]
+          },
+          "version": {
+            "default": 1,
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "compiled": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "examples": {
+            "type": "object",
+            "properties": {
+              "pass": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fail": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "confirmed": {
+                "default": false,
+                "type": "boolean"
+              }
+            }
+          },
+          "history": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "text": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": ["version", "text", "at"]
+            }
+          }
+        },
+        "required": ["id", "text", "kind", "compiled"]
+      }
+    }
+  },
+  "required": ["version"]
+}

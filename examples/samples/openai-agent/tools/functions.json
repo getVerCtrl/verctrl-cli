@@ -1,0 +1,26 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "create_ticket",
+      "description": "Open a helpdesk ticket.",
+      "parameters": {
+        "type": "object",
+        "properties": { "summary": { "type": "string" } },
+        "required": ["summary"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "reset_password",
+      "description": "Reset a user's password.",
+      "parameters": {
+        "type": "object",
+        "properties": { "user": { "type": "string" }, "ticket": { "type": "string" } },
+        "required": ["user", "ticket"]
+      }
+    }
+  }
+]

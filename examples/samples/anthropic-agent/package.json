@@ -1,0 +1,8 @@
+{
+  "name": "travel-helper",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.16.0"
+  }
+}

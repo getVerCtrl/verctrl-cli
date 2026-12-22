@@ -1,0 +1,353 @@
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+  anthropicProvider,
+  BudgetExceededError,
+  callCost,
+  googleProvider,
+  LlmClient,
+  type LlmRequest,
+  memoryCache,
+  openaiProvider,
+  ReplayMissError,
+  registerScriptedModel,
+  resolveModel,
+} from '../src/index.js';
+
+let calls = 0;
+registerScriptedModel('echo', (req) => {
+  calls++;
+  const last = req.messages.at(-1)?.content[0];
+  return {
+    text: last?.type === 'text' ? `echo:${last.text}` : 'echo',
+    tool_calls: [],
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 1000, output_tokens: 1000 },
+    model: req.model,
+  };
+});
+let jsonAttempts = 0;
+registerScriptedModel('json-flaky', () => {
+  jsonAttempts++;
+  return {
+    text: jsonAttempts === 1 ? 'sure! {"verdict": "maybe"}' : '{"verdict": "pass"}',
+    tool_calls: [],
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 10, output_tokens: 10 },
+    model: 'json-flaky',
+  };
+});
+
+const req = (text: string, extra: Partial<LlmRequest> = {}): LlmRequest => ({
+  provider: 'fixture',
+  model: 'echo',
+  messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+  ...extra,
+});
+
+describe('LlmClient', () => {
+  it('caches by content hash: a rerun costs zero model calls', async () => {
+    const cache = memoryCache();
+    const a = new LlmClient({ cache });
+    const before = calls;
+    await a.complete(req('hi'));
+    const b = new LlmClient({ cache });
+    const r = await b.complete(req('hi', { purpose: 'judge' }));
+    expect(calls - before).toBe(1);
+    expect(r.cached).toBe(true);
+    expect(b.stats).toMatchObject({ calls: 0, cached_calls: 1, cost_usd: 0 });
+  });
+
+  it('treats different samples as different requests (noise baseline)', async () => {
+    const c = new LlmClient({ cache: memoryCache() });
+    const before = calls;
+    await c.complete(req('x', { sample: 'B1' }));
+    await c.complete(req('x', { sample: 'B2' }));
+    expect(calls - before).toBe(2);
+  });
+
+  it('shares one call between identical concurrent requests', async () => {
+    const c = new LlmClient({ cache: memoryCache() });
+    const before = calls;
+    await Promise.all([c.complete(req('same')), c.complete(req('same')), c.complete(req('same'))]);
+    expect(calls - before).toBe(1);
+  });
+
+  it('accounts cost from the price table', async () => {
+    registerScriptedModel('model-a', () => ({
+      text: 'ok',
+      tool_calls: [],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 1_000_000, output_tokens: 1_000_000 },
+      model: 'model-a',
+    }));
+    const c = new LlmClient();
+    await c.complete(req('p', { model: 'model-a' }));
+    expect(c.stats.cost_usd).toBeCloseTo(6);
+    expect(c.records[0]).toMatchObject({
+      provider: 'fixture',
+      model: 'model-a',
+      priced: true,
+      cached: false,
+    });
+  });
+
+  it('stops at the budget', async () => {
+    const c = new LlmClient({ budgetUsd: 1 });
+    registerScriptedModel('pricey', () => ({
+      text: '',
+      tool_calls: [],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 0, output_tokens: 0 },
+      model: 'pricey',
+    }));
+    c.stats.cost_usd = 1;
+    await expect(c.complete(req('b'))).rejects.toBeInstanceOf(BudgetExceededError);
+  });
+
+  it('replay mode refuses live calls', async () => {
+    const c = new LlmClient({ mode: 'replay', cache: memoryCache() });
+    await expect(c.complete(req('never'))).rejects.toBeInstanceOf(ReplayMissError);
+  });
+
+  it('completeJson validates and retries once', async () => {
+    const c = new LlmClient();
+    const { value } = await c.completeJson(
+      req('judge', { model: 'json-flaky' }),
+      z.object({ verdict: z.enum(['pass', 'fail']) }),
+    );
+    expect(value.verdict).toBe('pass');
+    expect(jsonAttempts).toBe(2);
+  });
+});
+
+describe('callCost', () => {
+  it('prices cached input at the cached rate, the rest at the input rate', () => {
+    const price = { input: 1.5, output: 7.5, cached: 0.15 };
+    expect(callCost({ input_tokens: 1e6, output_tokens: 0 }, price)).toBeCloseTo(1.5);
+    expect(callCost({ input_tokens: 1e6, output_tokens: 1e6, cached_input_tokens: 8e5 }, price)).toBeCloseTo(
+      0.2 * 1.5 + 0.8 * 0.15 + 7.5,
+    );
+    // No cached rate: cached tokens cost the same as input.
+    expect(
+      callCost({ input_tokens: 1e6, output_tokens: 0, cached_input_tokens: 5e5 }, { input: 1, output: 1 }),
+    ).toBe(1);
+  });
+});
+
+describe('resolveModel', () => {
+  it('takes name, then name_env, then role env, then defaults; never defaults the agent', () => {
+    expect(resolveModel({ provider: 'openai', name: 'x', params: {} }, 'agent').model).toBe('x');
+    expect(
+      resolveModel({ provider: 'openai', name_env: 'M', params: {} }, 'agent', 'anthropic', { M: 'y' }).model,
+    ).toBe('y');
+    expect(resolveModel(undefined, 'judge', 'anthropic', { VERCTRL_JUDGE_MODEL: 'z' }).model).toBe('z');
+    expect(resolveModel(undefined, 'judge', 'anthropic', {}).model).toBe('claude-opus-5-5');
+    // Generated tools default to the cheapest model; the judge and the simulated customer do not.
+    expect(resolveModel(undefined, 'judge', 'google', {}).model).toBe('gemini-3.8-flash');
+    expect(resolveModel(undefined, 'counterparty', 'google', {}).model).toBe('gemini-3.8-flash');
+    expect(resolveModel(undefined, 'generated_twin', 'google', {}).model).toBe('gemini-3.5-flash-lite');
+    expect(resolveModel(undefined, 'generated_twin', 'anthropic', {}).model).toBe('claude-haiku-5-5');
+    expect(resolveModel(undefined, 'counterparty', 'google', { VERCTRL_SIM_MODEL: 'm' }).model).toBe('m');
+    expect(() =>
+      resolveModel({ provider: 'anthropic', name_env: 'AGENT_MODEL', params: {} }, 'agent', 'anthropic', {}),
+    ).toThrow(/set AGENT_MODEL/);
+  });
+});
+
+describe('provider mappings (local fake server, no network)', () => {
+  let server: Server;
+  let base = '';
+  const bodies: { path: string; body: Record<string, unknown> }[] = [];
+  const read = (r: IncomingMessage) =>
+    new Promise<string>((res) => {
+      let d = '';
+      r.on('data', (c) => (d += c));
+      r.on('end', () => res(d));
+    });
+
+  beforeAll(async () => {
+    server = createServer(async (rq, rs) => {
+      const body = JSON.parse(await read(rq)) as Record<string, unknown>;
+      bodies.push({ path: rq.url ?? '', body });
+      rs.setHeader('content-type', 'application/json');
+      if (rq.url?.includes(':generateContent')) {
+        rs.end(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [
+                    {
+                      functionCall: { name: 'search_products', args: { q: 'shoes' } },
+                      thoughtSignature: 'sig-2',
+                    },
+                  ],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 20,
+              candidatesTokenCount: 4,
+              thoughtsTokenCount: 30,
+              cachedContentTokenCount: 8,
+            },
+          }),
+        );
+      } else if (rq.url?.includes('/messages')) {
+        rs.end(
+          JSON.stringify({
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model: body.model,
+            content: [
+              { type: 'text', text: 'Checking.' },
+              { type: 'tool_use', id: 'tu_1', name: 'get_order', input: { id: '2231' } },
+            ],
+            stop_reason: 'tool_use',
+            usage: { input_tokens: 12, output_tokens: 7 },
+          }),
+        );
+      } else {
+        rs.end(
+          JSON.stringify({
+            id: 'c1',
+            object: 'chat.completion',
+            created: 0,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: { name: 'get_order', arguments: '{"id":"2231"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+          }),
+        );
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => server.close());
+
+  const conversation: LlmRequest = {
+    provider: 'anthropic',
+    model: 'any-model',
+    system: 'You are a shop assistant.',
+    params: { temperature: 0.2 },
+    tools: [
+      {
+        name: 'get_order',
+        description: 'Look up an order',
+        input_schema: { type: 'object', properties: { id: { type: 'string' } } },
+      },
+    ],
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Where is order 2231?' }] },
+      { role: 'assistant', content: [{ type: 'tool_call', id: 't0', name: 'get_order', args: { id: '1' } }] },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', id: 't0', name: 'get_order', result: { status: 'shipped' } }],
+      },
+    ],
+  };
+
+  it('anthropic: maps tools and tool results, never sends temperature', async () => {
+    const p = anthropicProvider({ apiKey: 'test', baseURL: base });
+    const res = await p.complete(conversation);
+    expect(res.tool_calls).toEqual([{ id: 'tu_1', name: 'get_order', args: { id: '2231' } }]);
+    expect(res.stop_reason).toBe('tool_use');
+    expect(res.usage).toEqual({ input_tokens: 12, output_tokens: 7 });
+    const sent = bodies.at(-1)!.body;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.system).toBe('You are a shop assistant.');
+    expect((sent.messages as unknown[])[2]).toEqual({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 't0', content: '{"status":"shipped"}' }],
+    });
+  });
+
+  it('google: replays model turns with their thought signatures, wraps list results, bills thinking', async () => {
+    const p = googleProvider({ apiKey: 'test', baseUrl: base });
+    const first = await p.complete({ ...conversation, provider: 'google' });
+    expect(first.tool_calls).toEqual([{ id: 'call_0', name: 'search_products', args: { q: 'shoes' } }]);
+    expect(first.usage).toEqual({ input_tokens: 20, output_tokens: 34, cached_input_tokens: 8 });
+    expect(first.raw_content).toEqual([
+      { functionCall: { name: 'search_products', args: { q: 'shoes' } }, thoughtSignature: 'sig-2' },
+    ]);
+    await p.complete({
+      ...conversation,
+      provider: 'google',
+      messages: [
+        ...conversation.messages,
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_call', id: 'call_0', name: 'search_products', args: { q: 'shoes' } }],
+          raw: { provider: 'google', content: first.raw_content },
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', id: 'call_0', name: 'search_products', result: [{ sku: 'A1' }] }],
+        },
+      ],
+    });
+    const contents = bodies.at(-1)!.body.contents as { role: string; parts: Record<string, unknown>[] }[];
+    expect(contents[3]).toEqual({
+      role: 'model',
+      parts: [{ functionCall: { name: 'search_products', args: { q: 'shoes' } }, thoughtSignature: 'sig-2' }],
+    });
+    expect(contents[4]!.parts[0]).toMatchObject({
+      functionResponse: { name: 'search_products', response: { result: [{ sku: 'A1' }] } },
+    });
+    // The app's own turns keep their thinking; none was set here.
+    expect((bodies.at(-1)!.body.generationConfig as Record<string, unknown>)?.thinkingConfig).toBeUndefined();
+  });
+
+  it("google: verCtrl's own roles think at a low level; a configured level wins", async () => {
+    const p = googleProvider({ apiKey: 'test', baseUrl: base });
+    const thinking = () =>
+      (bodies.at(-1)!.body.generationConfig as Record<string, unknown> | undefined)?.thinkingConfig;
+    await p.complete({ ...conversation, provider: 'google', purpose: 'judge' });
+    expect(thinking()).toEqual({ thinkingLevel: 'LOW' });
+    await p.complete({ ...conversation, provider: 'google', purpose: 'counterparty' });
+    expect(thinking()).toEqual({ thinkingLevel: 'LOW' });
+    await p.complete({
+      ...conversation,
+      provider: 'google',
+      purpose: 'agent',
+      params: { thinking_level: 'high' },
+    });
+    expect(thinking()).toEqual({ thinkingLevel: 'HIGH' });
+  });
+
+  it('openai: maps tool calls both ways and passes temperature', async () => {
+    const p = openaiProvider({ apiKey: 'test', baseURL: `${base}/v1` });
+    const res = await p.complete({ ...conversation, provider: 'openai' });
+    expect(res.tool_calls).toEqual([{ id: 'call_1', name: 'get_order', args: { id: '2231' } }]);
+    const sent = bodies.at(-1)!.body;
+    expect(sent.temperature).toBe(0.2);
+    expect((sent.messages as { role: string }[]).map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+    ]);
+  });
+});

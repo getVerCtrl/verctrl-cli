@@ -1,0 +1,295 @@
+{
+  "$id": "https://verctrl.com/schemas/config.schema.json",
+  "title": ".verctrl/config.yaml v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "agent": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["anthropic-tools", "openai-chat", "http"]
+        },
+        "start": {
+          "type": "string"
+        },
+        "turn_url": {
+          "type": "string"
+        },
+        "health_url": {
+          "type": "string"
+        },
+        "tools": {
+          "default": "returned",
+          "type": "string",
+          "enum": ["proxy", "returned"]
+        }
+      },
+      "required": ["kind"]
+    },
+    "components": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": ["anthropic", "openai", "google", "openai-compatible", "fixture"]
+            },
+            "name": {
+              "type": "string"
+            },
+            "name_env": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "params": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": ["provider"]
+        },
+        "prompt": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "knowledge": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": ["path"]
+          }
+        },
+        "context": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "config": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "deps": {
+          "type": "string"
+        }
+      },
+      "required": ["model"]
+    },
+    "traces": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": ["otel", "langfuse", "langsmith", "chat"]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": ["format", "path"]
+    },
+    "world": {
+      "default": {
+        "twins": {},
+        "sandbox": {},
+        "generated_fallback": true
+      },
+      "type": "object",
+      "properties": {
+        "twins": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": ["replay", "custom", "sandbox", "stateful", "generated"]
+          }
+        },
+        "sandbox": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "generated_fallback": {
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "eval": {
+      "default": {
+        "episodes": 200,
+        "noise": "full",
+        "noise_max": 0.1,
+        "gate": "no-regressions",
+        "budget_usd": 5,
+        "concurrency": 8,
+        "timeout_s": 120,
+        "max_turns": 8
+      },
+      "type": "object",
+      "properties": {
+        "episodes": {
+          "default": 200,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "noise": {
+          "default": "full",
+          "type": "string",
+          "enum": ["full", "sample", "off"]
+        },
+        "noise_max": {
+          "default": 0.1,
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "gate": {
+          "default": "no-regressions",
+          "type": "string",
+          "enum": ["no-regressions", "no-required-failures", "report-only"]
+        },
+        "judge": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": ["anthropic", "openai", "google", "openai-compatible", "fixture"]
+            },
+            "name": {
+              "type": "string"
+            },
+            "name_env": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "params": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": ["provider"]
+        },
+        "counterparty": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": ["anthropic", "openai", "google", "openai-compatible", "fixture"]
+            },
+            "name": {
+              "type": "string"
+            },
+            "name_env": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "params": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": ["provider"]
+        },
+        "budget_usd": {
+          "default": 5,
+          "type": "number",
+          "minimum": 0
+        },
+        "concurrency": {
+          "default": 8,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "timeout_s": {
+          "default": 120,
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_turns": {
+          "default": 8,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "scenarios": {
+      "default": {
+        "commit": false
+      },
+      "type": "object",
+      "properties": {
+        "commit": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "required": ["version", "agent", "runtime", "components"]
+}

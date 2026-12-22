@@ -1,0 +1,27 @@
+# verCtrl manifest for the shop-assistant demo fixture.
+# The models are verCtrl's simulated fixture models (provider "fixture"): no keys, no network.
+version: 1
+agent: shop-assistant
+runtime:
+  kind: anthropic-tools
+components:
+  model: { provider: fixture, name: model-b, params: { temperature: 0.2 } }
+  prompt: [prompts/system.md]
+  tools: [tools/*.json]
+  knowledge: [{ path: data/catalogue.json, id: catalogue }]
+  context: [policies/*.md]
+  config: { top_k: 8 }
+traces: { format: chat, path: traces/ }
+world:
+  twins: { start_return: custom, refund: custom }
+  generated_fallback: true
+eval:
+  episodes: 200
+  noise: full
+  gate: no-regressions
+  judge: { provider: fixture, name: fixture-sim }
+  counterparty: { provider: fixture, name: fixture-sim }
+  budget_usd: 5
+  max_turns: 5
+  concurrency: 8
+scenarios: { commit: false }

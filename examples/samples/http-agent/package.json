@@ -1,0 +1,8 @@
+{
+  "name": "parcel-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "agent:serve": "node server.mjs"
+  }
+}
