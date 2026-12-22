@@ -7,9 +7,27 @@ import { build } from 'esbuild';
 /**
  * Runs hand-written (and cloud-synthesised) twins in a separate Node process with the permission
  * model on: no network, no filesystem beyond the bundled twin code, no child processes, no workers
- * (SPEC section 10). State crosses the process boundary as JSON, so twin state must be JSON-serialisable.
+ * (SPEC section 10). Node's permission model covers the network only from Node 25, so the host also cuts
+ * every network entry point itself before it loads a twin. State crosses the process boundary as JSON, so twin state must be JSON-serialisable.
  */
 const HOST_SOURCE = `
+import dgram from 'node:dgram';
+import dns from 'node:dns';
+import { syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
+// Everything that opens a connection (fetch, WebSocket, http, http2, tls) goes through net.Socket.
+const denied = () => { throw Object.assign(new Error('twins have no network access'), { code: 'ERR_ACCESS_DENIED' }); };
+const lock = (target, key) => Object.defineProperty(target, key, { value: denied, writable: false, configurable: false });
+lock(net.Socket.prototype, 'connect');
+lock(net.Server.prototype, 'listen');
+for (const k of ['bind', 'connect', 'send']) lock(dgram.Socket.prototype, k);
+for (const api of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype])
+  for (const k of Object.getOwnPropertyNames(api))
+    if (/^(lookup|lookupService|resolve.*|reverse|setServers)$/.test(k) && typeof api[k] === 'function') lock(api, k);
+for (const k of ['fetch', 'WebSocket', 'EventSource']) lock(globalThis, k);
+// The raw bindings under those modules.
+for (const k of ['binding', '_linkedBinding', 'dlopen']) lock(process, k);
+syncBuiltinESMExports();
 const twins = {};
 function prng(a){return function(){a=(a+0x6d2b79f5)>>>0;let t=a;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296;};}
 process.on('message', async (msg) => {

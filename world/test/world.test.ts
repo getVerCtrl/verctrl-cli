@@ -148,7 +148,9 @@ describe('twins', () => {
       { twins: { escape: 'custom' }, sandbox: {}, generated_fallback: false, host },
       { episode_id: 'e', seed: 1, sample: 'C1' },
     );
-    expect((await w.call('escape', {})).result).toEqual({ net: 'denied', fs: 'denied', child: 'denied' });
+    const result = (await w.call('escape', {})).result as Record<string, string>;
+    expect(Object.keys(result).length).toBe(13);
+    expect(result).toEqual(Object.fromEntries(Object.keys(result).map((k) => [k, 'denied'])));
   });
 
   it('falls back to a generated, schema-shaped result that stays consistent in the episode', async () => {
