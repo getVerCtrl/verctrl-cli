@@ -23,7 +23,7 @@ export { VERSION };
 
 export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   const program = new Command('verctrl')
-    .description('Version control and rehearsals for AI agents.')
+    .description('Change your AI app without breaking it: rehearse every change before you publish.')
     .version(VERSION, '-v, --version', 'print the verctrl version')
     .option('--json', 'machine-readable output on stdout')
     .option('--no-color', 'no colour in output')

@@ -1,10 +1,10 @@
-<p align="center"><a href="https://verctrl.com"><img src="https://raw.githubusercontent.com/getVerCtrl/verctrl-cli/main/assets/hero.png" alt="verCtrl: change your AI agent without breaking it" width="100%"></a></p>
+<p align="center"><a href="https://verctrl.com"><img src="https://raw.githubusercontent.com/getVerCtrl/verctrl-cli/main/assets/hero.png" alt="verCtrl: change your AI app without breaking it" width="100%"></a></p>
 
 # verctrl
 
-**Test every change to your AI agent before it ships.** Edit the prompt, swap the model or change a tool,
-and verctrl replays real conversations against the old and the new version, side by side. You see what got
-better, what broke and why, and your CI can block the change.
+**Change your AI app without breaking it.** verCtrl remembers exactly how your app is built, rehearses every change against hundreds of real
+situations from your own users, and shows you what got better and what broke, before you publish.
+Open source, and it runs on your own machine.
 
 - **Your real conversations**, not invented test questions.
 - **Rules in plain English**, such as "Never promise a delivery date".
