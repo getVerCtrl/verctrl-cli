@@ -9,7 +9,7 @@ import {
   redactTrace,
   verhoeffValid,
 } from '../src/index.js';
-import { CARD_CASES, CORPUS, GOV_ID_CASES, IBAN_CASES, NEGATIVE_CASES } from './corpus.js';
+import { CARD_CASES, CORPUS, GOV_ID_CASES, IBAN_CASES, NEGATIVE_CASES, NOT_NAME_CASES } from './corpus.js';
 
 interface Score {
   expected: number;
@@ -95,14 +95,14 @@ describe('corpus', () => {
     for (const kind of ['EMAIL', 'PHONE', 'CARD'] as const) {
       expect(ratio(perKind[kind].truePositive, perKind[kind].expected), kind).toBeGreaterThanOrEqual(0.98);
     }
-    for (const kind of ['IBAN', 'GOV_ID'] as const) {
+    for (const kind of ['IBAN', 'GOV_ID', 'NAME', 'DOB'] as const) {
       expect(ratio(perKind[kind].truePositive, perKind[kind].expected), kind).toBeGreaterThanOrEqual(0.9);
     }
     expect(ratio(total.tp, total.found)).toBeGreaterThanOrEqual(0.97);
   });
 
   it('produces zero findings on negatives', () => {
-    for (const { text } of NEGATIVE_CASES) expect(findPii(text), text).toEqual([]);
+    for (const { text } of [...NEGATIVE_CASES, ...NOT_NAME_CASES]) expect(findPii(text), text).toEqual([]);
   });
 });
 
@@ -223,5 +223,32 @@ describe('redactTrace', () => {
     redactTrace({ a: 'x@example.com' }, r);
     const { trace } = redactTrace({ b: 'y@example.com x@example.com' }, r);
     expect(trace).toEqual({ b: '<EMAIL_2> <EMAIL_1>' });
+  });
+});
+
+describe('names', () => {
+  it('masks every mention of a name once someone gave it, earlier turns included', () => {
+    const { trace } = redactTrace([
+      { role: 'assistant', content: 'Hi Jane, how can I help?' },
+      { role: 'user', content: 'My name is Jane Doe, born 12/04/1986.' },
+      { role: 'tool', content: { customer: 'Jane Doe', note: 'Ms Doe called; Janet did not' } },
+    ]);
+    expect(trace).toEqual([
+      { role: 'assistant', content: 'Hi <NAME_1>, how can I help?' },
+      { role: 'user', content: 'My name is <NAME_1>, born <DOB_1>.' },
+      { role: 'tool', content: { customer: '<NAME_1>', note: 'Ms <NAME_1> called; Janet did not' } },
+    ]);
+  });
+
+  it('leaves ordinary words alone when they are also someone’s first name', () => {
+    const r = new Redactor();
+    expect(r.redact('my name is Will Turner. Will it arrive in May?')).toBe(
+      'my name is <NAME_1>. Will it arrive in May?',
+    );
+  });
+
+  it('masking twice changes nothing more', () => {
+    const once = new Redactor().redact('my name is Jane Doe, DOB 1986-04-12');
+    expect(new Redactor().redact(once)).toBe(once);
   });
 });

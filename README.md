@@ -240,7 +240,7 @@ Every command takes `--json`. [Full reference →](docs/CLI.md)
 - **Nothing is sent to verCtrl** unless you log in and ask for it, for example with `--push`. There is no
   telemetry.
 - **Personal data is masked on import**, before anything is stored: emails, phone numbers, card numbers,
-  IBANs, government IDs and, where it can be detected, postal addresses.
+  IBANs, government IDs and, where they can be detected, names, dates of birth and postal addresses.
 - **The network is closed during a run**, except for your model provider and the sandboxes you declare.
 - **Conversations stay out of git** by default.
 

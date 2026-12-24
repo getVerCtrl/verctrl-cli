@@ -14,7 +14,7 @@ const pct = (x: number | null | undefined) =>
   x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(1)}%`;
 
 const CSS = `
-:root{--bg:#F3F4F7;--surface:#fff;--ink:#121826;--muted:#4B5568;--line:#DDE1EA;--line-2:#C9CFDB;--accent:#2E47E8;--accent-deep:#1D33C4;--accent-tint:#EEF1FF;--navy:#0F1530;--navy-3:#232B4D;--navy-4:#3A4470;--on-navy:#E8ECF7;--on-navy-muted:#9AA6C8;--good:#9DB4FF;--bad:#FFB38C;--bad-ink:#C2410C;--bad-tint:#FDE8DD;--display:'Bricolage Grotesque','Helvetica Neue',Arial,sans-serif;--body:'Instrument Sans','Helvetica Neue',Arial,sans-serif;--mono:'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace;--r-pill:999px;--r-lg:24px;--r-md:14px;--r-sm:10px}
+:root{--bg:#F3F4F7;--surface:#fff;--ink:#121826;--muted:#4B5568;--line:#DDE1EA;--line-2:#C9CFDB;--accent:#2E47E8;--accent-deep:#1D33C4;--accent-tint:#EEF1FF;--navy:#0F1530;--navy-3:#232B4D;--navy-4:#3A4470;--on-navy:#E8ECF7;--on-navy-muted:#9AA6C8;--good:#9DB4FF;--bad:#FFB38C;--bad-ink:#B83D0B;--bad-tint:#FDE8DD;--display:'Bricolage Grotesque','Helvetica Neue',Arial,sans-serif;--body:'Instrument Sans','Helvetica Neue',Arial,sans-serif;--mono:'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace;--r-pill:999px;--r-lg:24px;--r-md:14px;--r-sm:10px}
 *{box-sizing:border-box}body{margin:0;font-family:var(--body);background:var(--bg);color:var(--ink);line-height:1.5;-webkit-font-smoothing:antialiased}
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:4px}
 h1,h2,h3{font-family:var(--display);font-weight:600;letter-spacing:-.03em;margin:0}
@@ -59,7 +59,7 @@ html[data-mode=builder] .only-dev{display:none!important}html[data-mode=dev] .on
 .bubble{max-width:92%;padding:9px 13px;border-radius:14px;font-size:15px;white-space:pre-wrap;word-break:break-word}
 .bubble.c{align-self:flex-start;background:#fff;border:1px solid var(--line)}
 .bubble.a{align-self:flex-end;background:var(--accent-tint);color:var(--accent-deep)}.bubble.a.bad{background:var(--bad-tint);color:var(--bad-ink)}
-.bubble small{display:block;font-size:11px;opacity:.75}
+.bubble small{display:block;font-size:11px;opacity:.75}.bubble.a.bad small{opacity:1}
 .tool{font-family:var(--mono);font-size:12px;padding:8px 10px;border-radius:var(--r-sm);background:var(--navy);color:var(--on-navy);white-space:pre-wrap;word-break:break-all}
 .tool .m{color:var(--on-navy-muted)}
 .side{grid-column:1/-1;display:flex;flex-direction:column;gap:10px;font-size:15px}

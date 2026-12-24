@@ -146,6 +146,9 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   // Made-up customers are sampled by the rule each one tests, so a short run still tests every rule.
   const madeUp = allScenarios.every(isMadeUp);
   const scenarios = sampleScenarios(allScenarios, episodes, seed, madeUp ? madeUpStratum : undefined);
+  // A gate that tested nothing must never say pass.
+  if (!scenarios.length)
+    throw new UsageError('no scenarios to rehearse. Check eval.episodes in .verctrl/config.yaml.');
 
   const providers = new Set<Provider>([baseline.lock.model.provider, candidate.lock.model.provider]);
   if (providers.has('fixture')) await loadFixtureModels(repo);

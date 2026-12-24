@@ -1,7 +1,7 @@
 import { ExitCode } from '@verctrl/core';
 import { BudgetExceededError, fsCache, LlmClient, resolveModel } from '@verctrl/llm';
 import { STARTER_RULES } from '@verctrl/rules';
-import { Command, CommanderError, Option } from 'commander';
+import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import { evalCommand, showCommand } from './commands/eval.js';
 import { initCommand } from './commands/init.js';
 import { rulesAdd, rulesList, rulesTest } from './commands/rules.js';
@@ -20,6 +20,22 @@ import { findRepo, loadConfig, UsageError } from './repo.js';
 import { VERSION } from './version.js';
 
 export { VERSION };
+
+/** A whole number of at least `min`. A typo is refused: it must never turn into a run that tests nothing. */
+const count =
+  (min = 1) =>
+  (v: string): number => {
+    const n = Number(v);
+    if (!v.trim() || !Number.isInteger(n) || n < min)
+      throw new InvalidArgumentError(`expected a whole number of ${min} or more.`);
+    return n;
+  };
+const usd = (v: string): number => {
+  const n = Number(v);
+  if (!v.trim() || !Number.isFinite(n) || n <= 0)
+    throw new InvalidArgumentError('expected an amount above 0, for example 2.50.');
+  return n;
+};
 
 export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   const program = new Command('verctrl')
@@ -130,11 +146,9 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   world
     .command('build')
     .description('build scenarios from imported traces (or made-up customers) and write world.lock')
-    .option('--made-up <n>', 'no traces yet: write n made-up customers from --about and your rules', (v) =>
-      Number(v),
-    )
+    .option('--made-up <n>', 'no traces yet: write n made-up customers from --about and your rules', count())
     .option('--about <text>', 'what your agent does, in a sentence or two (default: the start of its prompt)')
-    .option('--budget <usd>', 'model spend cap for writing made-up customers (default 2)', (v) => Number(v))
+    .option('--budget <usd>', 'model spend cap for writing made-up customers (default 2)', usd)
     .action(
       wrap(async (ctx, o) =>
         worldBuild(await repo(), ctx, o as { madeUp?: number; about?: string; budget?: number }),
@@ -195,10 +209,10 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   rules
     .command('test <id>')
     .description('run one rule over recorded conversations to see how it scores before relying on it')
-    .option('-n <count>', 'conversations', '50')
+    .option('-n <count>', 'conversations', count(), 50)
     .action(
       wrap(async (ctx, id, o) =>
-        rulesTest(await repo(), ctx, id as string, { n: Number((o as { n: string }).n) }, await judgeFor()),
+        rulesTest(await repo(), ctx, id as string, { n: (o as { n: number }).n }, await judgeFor()),
       ),
     );
 
@@ -206,8 +220,8 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .command('eval')
     .description('rehearse the working tree against a baseline in the pinned world')
     .option('--baseline <ref>', 'git ref or snapshot hash (default: merge base with the default branch)')
-    .option('--episodes <n>', 'scenarios to sample', (v) => Number(v))
-    .option('--seed <s>', 'sampling and run seed', (v) => Number(v))
+    .option('--episodes <n>', 'scenarios to sample', count())
+    .option('--seed <s>', 'sampling and run seed', count(0))
     .addOption(new Option('--noise <mode>', 'noise baseline').choices(['full', 'sample', 'off']))
     .addOption(
       new Option('--gate <gate>', 'what blocks').choices([
@@ -216,8 +230,8 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
         'report-only',
       ]),
     )
-    .option('--budget <usd>', 'model spend cap for this run', (v) => Number(v))
-    .option('--concurrency <n>', 'parallel scenarios', (v) => Number(v))
+    .option('--budget <usd>', 'model spend cap for this run', usd)
+    .option('--concurrency <n>', 'parallel scenarios', count())
     .option('--dry-run', 'print episodes, estimated model calls and cost, then exit')
     .option('--ci', 'non-interactive: no progress, no colour')
     .option('--push', 'upload the run to verCtrl cloud (needs verctrl login or VERCTRL_TOKEN)')

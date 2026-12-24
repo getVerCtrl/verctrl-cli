@@ -17,6 +17,8 @@ const p = (value: string): { kind: PiiKind; value: string } => ({ kind: 'PHONE',
 const c = (value: string): { kind: PiiKind; value: string } => ({ kind: 'CARD', value });
 const i = (value: string): { kind: PiiKind; value: string } => ({ kind: 'IBAN', value });
 const g = (value: string): { kind: PiiKind; value: string } => ({ kind: 'GOV_ID', value });
+const d = (value: string): { kind: PiiKind; value: string } => ({ kind: 'DOB', value });
+const n = (value: string): { kind: PiiKind; value: string } => ({ kind: 'NAME', value });
 const a = (value: string): { kind: PiiKind; value: string } => ({ kind: 'ADDRESS', value });
 
 export const EMAIL_CASES: CorpusCase[] = [
@@ -321,6 +323,45 @@ export const NEGATIVE_CASES: CorpusCase[] = [
   { text: 'build 20240315.1 is live', expect: [] },
 ];
 
+export const NAME_CASES: CorpusCase[] = [
+  { text: 'My name is Jane Doe and my parcel is late', expect: [n('Jane Doe')] },
+  { text: 'Hi, my name is Priya', expect: [n('Priya')] },
+  { text: 'my name is john smith, where is my order?', expect: [n('john smith')] },
+  { text: "Hello, I'm Marco Rossi, I need a refund", expect: [n('Marco Rossi')] },
+  { text: 'I am Fatima Al-Rashid.', expect: [n('Fatima Al-Rashid')] },
+  { text: 'This is Olivia Brown calling about my booking', expect: [n('Olivia Brown')] },
+  { text: 'Customer name: Ludwig van Beethoven', expect: [n('Ludwig van Beethoven')] },
+  { text: 'Please send it to Mrs. Okafor', expect: [n('Okafor')] },
+  { text: 'Dr Chen Wei booked the room', expect: [n('Chen Wei')] },
+  { text: 'It never arrived.\nKind regards,\nSiobhán O’Connor', expect: [n('Siobhán O’Connor')] },
+  { text: 'Je m’appelle Chloé Dubois', expect: [n('Chloé Dubois')] },
+  { text: 'Me llamo José García', expect: [n('José García')] },
+  { text: 'Mein Name ist Jürgen Groß', expect: [n('Jürgen Groß')] },
+];
+
+export const DOB_CASES: CorpusCase[] = [
+  { text: 'I was born 12/04/1986', expect: [d('12/04/1986')] },
+  { text: 'Date of birth: 1986-04-12', expect: [d('1986-04-12')] },
+  { text: 'DOB 12.04.86 please', expect: [d('12.04.86')] },
+  { text: 'my birthday is 3rd of March 1990', expect: [d('3rd of March 1990')] },
+  { text: 'born on April 12, 1986 in Leeds', expect: [d('April 12, 1986')] },
+];
+
+/** Phrases that look like someone giving a name or a birth date, and are not. */
+export const NOT_NAME_CASES: CorpusCase[] = [
+  'I am Very Unhappy with this',
+  "I'm still waiting for my order",
+  'This is Black Friday pricing, right?',
+  'This is Order Number 1234',
+  'my name is on the list twice',
+  'my name is spelled wrong.',
+  'I am in New York until Monday',
+  'My birthday is next week, can it arrive by 12/04/2026?',
+  'Order placed 12/04/2026, still not here',
+  'Thanks, that works',
+  'I am American',
+].map((text) => ({ text, expect: [] }));
+
 export const CORPUS: CorpusCase[] = [
   ...EMAIL_CASES,
   ...PHONE_CASES,
@@ -328,5 +369,8 @@ export const CORPUS: CorpusCase[] = [
   ...IBAN_CASES,
   ...GOV_ID_CASES,
   ...ADDRESS_CASES,
+  ...NAME_CASES,
+  ...DOB_CASES,
   ...NEGATIVE_CASES,
+  ...NOT_NAME_CASES,
 ];

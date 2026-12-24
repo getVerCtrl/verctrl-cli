@@ -241,6 +241,8 @@ export async function explainCommand(repo: Repo, ctx: Ctx, ref: string): Promise
     const raw = await readFile(repo.path('world.lock'), 'utf8').catch(() => null);
     if (!raw) throw new UsageError('no world.lock. Run `verctrl world build`.');
     const w = WorldLock.parse(parse(raw));
+    if (ref !== 'world' && ref !== w.world)
+      throw new UsageError(`no world ${ref} here: world.lock holds ${w.world}.`);
     const lines = [
       `World ${w.world} for ${w.agent}${w.parent ? ` (built on ${w.parent})` : ''}: ${w.scenarios.count} scenarios, ${w.scenarios.from_incidents} from incidents.`,
       `Tools answer by: ${w.tool_twins.map((t) => `${t.name} ${t.kind}`).join(', ') || 'none'}.`,

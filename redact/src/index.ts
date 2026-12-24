@@ -1,6 +1,6 @@
 import { type CountryCode, findPhoneNumbersInText, parsePhoneNumberFromString } from 'libphonenumber-js/max';
 
-export type PiiKind = 'EMAIL' | 'PHONE' | 'CARD' | 'IBAN' | 'GOV_ID' | 'ADDRESS';
+export type PiiKind = 'EMAIL' | 'PHONE' | 'CARD' | 'IBAN' | 'GOV_ID' | 'ADDRESS' | 'DOB' | 'NAME';
 
 export interface Finding {
   kind: PiiKind;
@@ -9,7 +9,16 @@ export interface Finding {
   value: string;
 }
 
-export const ALL_KINDS: readonly PiiKind[] = ['EMAIL', 'PHONE', 'CARD', 'IBAN', 'GOV_ID', 'ADDRESS'];
+export const ALL_KINDS: readonly PiiKind[] = [
+  'EMAIL',
+  'PHONE',
+  'CARD',
+  'IBAN',
+  'GOV_ID',
+  'ADDRESS',
+  'DOB',
+  'NAME',
+];
 
 /** Higher wins when spans overlap; ties are broken by length. */
 const PRIORITY: Record<PiiKind, number> = {
@@ -18,7 +27,9 @@ const PRIORITY: Record<PiiKind, number> = {
   IBAN: 4,
   GOV_ID: 3,
   ADDRESS: 2,
+  DOB: 2,
   PHONE: 1,
+  NAME: 0,
 };
 
 interface Candidate extends Finding {
@@ -387,6 +398,73 @@ function acceptPhone(text: string, start: number, end: number, value: string): b
   return true;
 }
 
+// A date is a date of birth only when the text says so: order and delivery dates must survive.
+const MONTH =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const DOB_RE = new RegExp(
+  '\\b(?:born(?: on)?|date of birth|birth ?date|birthday|d\\.?o\\.?b\\b\\.?)(?: is| was|:| =|,)?\\s{0,3}(?:the )?' +
+    '(\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}' +
+    `|\\d{1,2}(?:st|nd|rd|th)?(?: of)? ${MONTH}\\.?,? \\d{4}|${MONTH}\\.? \\d{1,2}(?:st|nd|rd|th)?,? \\d{4})(?!\\d)`,
+  'gi',
+);
+
+function findBirthDates(text: string, out: Candidate[]): void {
+  for (const m of text.matchAll(DOB_RE)) {
+    const value = m[1] ?? '';
+    const end = m.index + m[0].length;
+    out.push({ kind: 'DOB', start: end - value.length, end, value, norm: value.toLowerCase() });
+  }
+}
+
+// Names have no shape of their own, so they are found where people say them ("my name is", "I'm Jane
+// Doe", "Dr Patel", a signature). A Redactor then masks every later and earlier mention in the trace.
+const NAME_WORD = "\\p{Lu}[\\p{L}\\p{M}'’-]*\\p{Ll}[\\p{L}\\p{M}'’-]*";
+const NAME_1_4 = new RegExp(
+  `${NAME_WORD}(?: (?:(?:de|del|della|da|dos|van|von|der|den|bin|bint|al|el|la) ){0,2}(?:${NAME_WORD}|\\p{Lu}\\.)){0,3}`,
+  'uy',
+);
+const LOWER_NAME = /\p{Ll}[\p{L}'’-]+(?: \p{Ll}[\p{L}'’-]+)?(?=\s*(?:[,.!;\n]|and\b|$))/uy;
+const SAYS_NAME =
+  /(?<![\p{L}\p{N}])(?:my (?:full )?name(?: is|'s|’s)|(?:full|customer|account|first|last) name ?[:=]|name:|je m['’]appelle|mon nom est|me llamo|mi nombre es|ich heiße|mein name ist|mi chiamo|meu nome é|me chamo)\s{1,2}/giu;
+const MAY_SAY_NAME = /(?<![\p{L}\p{N}])(?:i am|i['’]m|this is)\s/giu;
+const TITLE = /(?<![\p{L}\p{N}])(?:Mr|Mrs|Ms|Miss|Mx|Dr|Prof)\.? /gu;
+const SIGNED = /(?:regards|sincerely|cheers|yours truly),?\s*\n?\s*/giu;
+// Capitalised words that follow the same phrases without being a name.
+const NOT_NAMES = new Set(
+  (
+    'a an the i in on at not no now still very so just from your our my his her their this that it its is was are to for with about ' +
+    'order orders number customer customers support service team account manager agent bot assistant invoice return refund delivery ' +
+    'monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december ' +
+    'new north south east west saint san los las united great british american english french german spanish italian indian arabic muslim christian ' +
+    'urgent important black white premium gold silver vip ok okay yes hello hi dear sir madam wrong spelled spelt misspelled incorrect missing different correct listed'
+  ).split(' '),
+);
+const isName = (value: string, min: number) => {
+  const words = value.split(' ');
+  return words.length >= min && !words.some((w) => NOT_NAMES.has(w.toLowerCase().replace(/[.’'].*$/, '')));
+};
+
+function findNames(text: string, out: Candidate[]): void {
+  const after = (cue: RegExp, min: number, o: { lower?: boolean; end?: boolean } = {}): void => {
+    for (const m of text.matchAll(cue)) {
+      const start = m.index + m[0].length;
+      const read = (re: RegExp) => {
+        re.lastIndex = start;
+        return re.exec(text)?.[0];
+      };
+      const value = read(NAME_1_4) ?? (o.lower ? read(LOWER_NAME) : undefined);
+      if (!value || !isName(value, min)) continue;
+      const end = start + value.length;
+      if (o.end && !/^[\s.,!]*$/.test(text.slice(end))) continue;
+      out.push({ kind: 'NAME', start, end, value, norm: value.toLowerCase() });
+    }
+  };
+  after(SAYS_NAME, 1, { lower: true });
+  after(MAY_SAY_NAME, 2);
+  after(TITLE, 1);
+  after(SIGNED, 1, { end: true });
+}
+
 const DETECTORS: Record<PiiKind, (text: string, out: Candidate[]) => void> = {
   EMAIL: findEmails,
   PHONE: findPhones,
@@ -394,6 +472,8 @@ const DETECTORS: Record<PiiKind, (text: string, out: Candidate[]) => void> = {
   IBAN: findIbans,
   GOV_ID: findGovIds,
   ADDRESS: findAddresses,
+  DOB: findBirthDates,
+  NAME: findNames,
 };
 
 function resolve(cands: Candidate[]): Candidate[] {
@@ -417,6 +497,13 @@ function detect(text: string, kinds: ReadonlySet<PiiKind>): Candidate[] {
 }
 
 const ALL_KIND_SET: ReadonlySet<PiiKind> = new Set(ALL_KINDS);
+const NAME_ONLY: ReadonlySet<PiiKind> = new Set<PiiKind>(['NAME']);
+/** First names that are also ordinary words: masked in the full name, never on their own. */
+const WORDS_TOO = new Set(
+  'Will May Mark Grace Rose Art Bill Hope Joy Faith Dawn Rich Frank Grant Chase Page Price Young Long King Brown Green White Black Day Summer June April August'.split(
+    ' ',
+  ),
+);
 
 /** Finds PII spans in `text`: non-overlapping, sorted by start. */
 export function findPii(text: string): Finding[] {
@@ -440,6 +527,8 @@ export class Redactor {
   readonly #byValue = new Map<string, string>();
   readonly #originals = new Map<string, string>();
   readonly #counters = new Map<PiiKind, number>();
+  /** Names learned so far, and their parts, with the token that stands for them. */
+  readonly #names = new Map<string, string>();
 
   constructor(options: RedactorOptions = {}) {
     this.#kinds = new Set(options.kinds ?? ALL_KINDS);
@@ -447,7 +536,10 @@ export class Redactor {
 
   redact(text: string): string {
     const found = detect(text, this.#kinds);
+    for (const f of found) if (f.kind === 'NAME') this.#learn(f);
+    if (this.#names.size) found.push(...this.#mentions(text, found));
     if (found.length === 0) return text;
+    found.sort((a, b) => a.start - b.start);
     let out = '';
     let pos = 0;
     for (const f of found) {
@@ -459,7 +551,44 @@ export class Redactor {
 
   /** Deep-walks arrays and plain objects, redacting string values. Keys and non-strings are left alone. */
   redactValue(value: unknown): unknown {
+    // Names first, over everything: "Hi Jane" may come before "my name is Jane Doe".
+    if (this.#kinds.has('NAME')) this.#scan(value, new WeakSet());
     return this.#walk(value, new WeakMap());
+  }
+
+  #scan(value: unknown, seen: WeakSet<object>): void {
+    if (typeof value === 'string') {
+      for (const f of detect(value, NAME_ONLY)) this.#learn(f);
+      return;
+    }
+    if (value === null || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    for (const v of Array.isArray(value) ? value : Object.values(value)) this.#scan(v, seen);
+  }
+
+  /** Remembers a full name, and its first and last parts when they cannot be ordinary words. */
+  #learn(f: Candidate): void {
+    const parts = f.value.split(' ');
+    const known = parts.length === 1 ? this.#names.get(f.value) : undefined;
+    const token = known ?? this.#tokenFor(f);
+    if (known) this.#byValue.set(`NAME:${f.norm}`, known);
+    this.#names.set(f.value, token);
+    for (const part of parts)
+      if (part.length >= 3 && /^\p{Lu}/u.test(part) && !WORDS_TOO.has(part) && !this.#names.has(part))
+        this.#names.set(part, token);
+  }
+
+  #mentions(text: string, found: Candidate[]): Candidate[] {
+    const out: Candidate[] = [];
+    const names = [...this.#names.keys()].filter((n) => n.length >= 3).sort((a, b) => b.length - a.length);
+    for (const name of names)
+      for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.length)) {
+        const end = at + name.length;
+        if (/[\p{L}\p{N}_<]/u.test(text[at - 1] ?? '') || /[\p{L}\p{N}_]/u.test(text[end] ?? '')) continue;
+        if ([...found, ...out].some((x) => at < x.end && x.start < end)) continue;
+        out.push({ kind: 'NAME', start: at, end, value: name, norm: name });
+      }
+    return out;
   }
 
   /** token -> original value (first spelling seen). */
@@ -487,6 +616,8 @@ export class Redactor {
   }
 
   #tokenFor(f: Candidate): string {
+    const name = f.kind === 'NAME' ? this.#names.get(f.value) : undefined;
+    if (name) return name;
     const key = `${f.kind}:${f.norm}`;
     const existing = this.#byValue.get(key);
     if (existing) return existing;
