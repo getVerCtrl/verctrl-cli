@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { canonicalYaml, type ModelRef, type Provider, sha256Hex } from '@verctrl/core';
 import type { z } from 'zod';
 import type { CacheStore } from './cache.js';
@@ -70,6 +71,22 @@ export interface LlmStats {
   input_tokens: number;
   output_tokens: number;
   by_purpose: Record<string, { calls: number; cached: number; cost_usd: number }>;
+}
+
+export interface Usage {
+  calls: number;
+  cached_calls: number;
+  cost_usd: number;
+}
+const usageScope = new AsyncLocalStorage<Usage>();
+
+/**
+ * Runs `fn` and counts the model calls it makes itself. Chats run side by side on one client, so
+ * comparing the client's totals before and after would count every other chat's calls too.
+ */
+export async function trackUsage<T>(fn: () => Promise<T>): Promise<{ value: T; usage: Usage }> {
+  const usage: Usage = { calls: 0, cached_calls: 0, cost_usd: 0 };
+  return { value: await usageScope.run(usage, fn), usage };
 }
 
 /** The request fields that decide the response. `purpose` is accounting only and not part of the key. */
@@ -200,6 +217,12 @@ export class LlmClient {
     const price = priceFor(req.provider, req.model);
     const cost = cached || !price ? 0 : callCost(res.usage, price);
     const s = this.stats;
+    const mine = usageScope.getStore();
+    if (mine) {
+      if (cached) mine.cached_calls++;
+      else mine.calls++;
+      mine.cost_usd += cost;
+    }
     s.by_purpose[purpose] ??= { calls: 0, cached: 0, cost_usd: 0 };
     const p = s.by_purpose[purpose] as { calls: number; cached: number; cost_usd: number };
     if (cached) {

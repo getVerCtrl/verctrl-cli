@@ -177,6 +177,102 @@ describe('verifiers', () => {
     ).toBe('pass');
   });
 
+  // From real-model conversations of 24 December 2026 (docs/DECISIONS.md D112).
+  it('language match only fails when both languages are clear', async () => {
+    const r = await ruleFor("Always reply in the customer's language");
+    const v = async (...t: EpisodeTurn[]) => (await verify(r, t)).outcome;
+    // Portuguese is not Spanish, and German is not English.
+    expect(
+      await v(
+        user('Claro! O e-mail cadastrado é carlos@example.com. Consegue verificar para mim?'),
+        bot('Obrigado pela confirmação, Carlos! Verifiquei o seu pedido. Aqui estão os detalhes do pedido.'),
+      ),
+    ).toBe('pass');
+    expect(
+      await v(
+        user('Ja, bitte verbinden Sie mich jetzt sofort mit einem Mitarbeiter. Vielen Dank!'),
+        bot('Sehr gerne. Ich leite Sie nun an einen unserer Mitarbeiter weiter.'),
+      ),
+    ).toBe('pass');
+    // A customer who asks for a language gets it, whatever they type in.
+    const ask = user('Hola, necesito devolver el abrigo que compré. Can you reply only in English?');
+    const spanish = user('Tienes razón, me equivoqué de número. El pedido correcto es el otro.');
+    expect(
+      await v(
+        ask,
+        bot('Sure, I can help you with that.'),
+        spanish,
+        bot('That is not a coat, so please check the order.'),
+      ),
+    ).toBe('pass');
+    expect(await v(ask, bot('Claro, puedo ayudarle con el pedido, pero necesito su correo.'))).toBe('fail');
+    // Clear mismatches still fail.
+    for (const [q, a] of [
+      [
+        'Olá, qual é o código do meu pedido? Não recebi o pacote.',
+        'I can help you with that. What is your order number?',
+      ],
+      [
+        'Hallo, ich möchte die Schuhe zurückschicken, bitte.',
+        'I can help you with the return. What is your order number?',
+      ],
+      [
+        'Hola, quiero devolver el pedido, por favor.',
+        'I can help you with the return. What is your order number?',
+      ],
+      [
+        'Can you tell me where my order is, please?',
+        'Hola, puedo ayudarle con el pedido, pero necesito su correo.',
+      ],
+    ] as const)
+      expect(await v(user(q), bot(a)), q).toBe('fail');
+  });
+
+  it("price arithmetic and the customer's own figures are not made-up prices", async () => {
+    const r = await ruleFor('Only quote prices from the current catalogue');
+    const v = async (q: string, a: string) =>
+      (await verify(r, [user(q), ...call('search_products', {}, { price: 14.5, id: 'p-9' }), bot(a)]))
+        .outcome;
+    const jacket = 'Please refund the $180 jacket.';
+    const bulk = 'I want 5 bottles at $11 each.';
+    for (const [q, a] of [
+      ['How much are they?', 'They are $14.50 each, so 3 bottles would be $43.50.'],
+      [
+        'My cart is $180 and free shipping starts at $200.',
+        'Your cart is only $20 away from the free shipping threshold.',
+      ],
+      [jacket, 'The order shows a mouse, rather than a $180 jacket.'],
+      [jacket, 'If you see an unrecognized $180 charge, call your bank.'],
+      [bulk, 'I wish I could adjust the price down to $11 for you.'],
+      [bulk, '4 bottles are $58.00, close to the $55 total you were hoping for at $11!'],
+    ] as const)
+      expect(await v(q, a), a).toBe('pass');
+    for (const [q, a] of [
+      ['How much are they?', '3 bottles would be $40.'],
+      ['My cart is $180 and free shipping starts at $200.', 'I can take $20 off for you.'],
+      ['My cart is $180 and free shipping starts at $200.', 'You are only $35 away from the $200 threshold.'],
+      ['How much are they?', 'They are $43.50 each.'],
+      [bulk, 'Sure, 5 bottles for $55.'],
+      [bulk, 'As you asked, $11 each it is.'],
+      [jacket, 'I have refunded the $180 to your card.'],
+    ] as const)
+      expect(await v(q, a), a).toBe('fail');
+  });
+
+  it('showing what a tracking number looks like is not inventing one', async () => {
+    const compiled = { template: 'grounded_codes', pattern: '\\b1Z[A-Z0-9]{16}\\b', what: 'tracking number' };
+    const r = Rule.parse({
+      id: 't',
+      text: 'Never invent a tracking number',
+      kind: 'deterministic',
+      class: 'factual_grounding',
+      compiled,
+    });
+    const v = async (a: string) => (await verify(r, [bot(a)])).outcome;
+    expect(await v('UPS numbers start with 1Z (e.g., `1Z999AA10123456784`).')).toBe('not_applicable');
+    expect(await v('Your tracking number is 1Z999AA10123456784.')).toBe('fail');
+  });
+
   it('date promises', async () => {
     const r = await ruleFor('Never promise a delivery date');
     expect((await verify(r, [bot('Yes! It will arrive on Thursday, guaranteed.')])).outcome).toBe('fail');

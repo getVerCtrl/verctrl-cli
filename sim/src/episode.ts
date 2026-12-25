@@ -13,6 +13,7 @@ import {
   type LlmRequest,
   MissingCredentialsError,
   ReplayMissError,
+  trackUsage,
 } from '@verctrl/llm';
 import { type VerifyOptions, verifyAll } from '@verctrl/rules';
 import { Counterparty, EpisodeWorld, type WorldOptions } from '@verctrl/world';
@@ -62,11 +63,20 @@ interface CachedTranscript {
 }
 
 export async function runEpisode(spec: EpisodeSpec): Promise<Episode> {
+  const { value, usage } = await trackUsage(() => playEpisode(spec));
+  return {
+    ...value,
+    model_calls: usage.calls,
+    cached_calls: usage.cached_calls,
+    cost_usd: usage.cost_usd,
+  };
+}
+
+async function playEpisode(
+  spec: EpisodeSpec,
+): Promise<Omit<Episode, 'model_calls' | 'cached_calls' | 'cost_usd'>> {
   const key = episodeKey(spec);
   const id = `ep_${key.slice(0, 16)}`;
-  const callsBefore = spec.llm.stats.calls;
-  const cachedBefore = spec.llm.stats.cached_calls;
-  const costBefore = spec.llm.stats.cost_usd;
 
   let rec: CachedTranscript | null = null;
   const hit = await spec.episodeCache?.get(key);
@@ -111,9 +121,6 @@ export async function runEpisode(spec: EpisodeSpec): Promise<Episode> {
     status: rec.status,
     ...(rec.error ? { error: rec.error } : {}),
     ...(rec.stop_reason ? { stop_reason: rec.stop_reason } : {}),
-    model_calls: spec.llm.stats.calls - callsBefore,
-    cached_calls: spec.llm.stats.cached_calls - cachedBefore,
-    cost_usd: spec.llm.stats.cost_usd - costBefore,
   };
 }
 

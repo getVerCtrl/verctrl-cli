@@ -153,6 +153,63 @@ describe('twins', () => {
     expect(result).toEqual(Object.fromEntries(Object.keys(result).map((k) => [k, 'denied'])));
   });
 
+  it('made-up tools know the customer, and answer every version of the app the same', async () => {
+    const seen: string[] = [];
+    registerScriptedModel('gen-made-up', (req) => {
+      seen.push(JSON.stringify(req));
+      return {
+        text: JSON.stringify({ result: { n: seen.length } }),
+        tool_calls: [],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        model: 'gen-made-up',
+      };
+    });
+    const store = new Map<string, string>();
+    const llm = new LlmClient({
+      cache: {
+        get: async (k) => store.get(k) ?? null,
+        set: async (k, v) => {
+          store.set(k, v);
+        },
+      },
+    });
+    const base = buildScenario(trace) as Scenario;
+    const ask = async (s: Scenario, sample: string) =>
+      (
+        await new EpisodeWorld(
+          { ...s, initial_state: {} },
+          {
+            twins: {},
+            sandbox: {},
+            generated_fallback: true,
+            app: 'A small shop for shoes and clothing',
+            llm,
+            generatedModel: { provider: 'fixture', model: 'gen-made-up' },
+          },
+          { episode_id: sample, seed: 1, sample },
+        ).call('get_order', { id: '6632' })
+      ).result;
+    const boots = {
+      ...base,
+      id: 'm-1',
+      trace_id: 'made_up:1',
+      first_message: 'My leather boots, order 6632',
+    };
+    expect(await ask(boots, 'before')).toEqual(await ask(boots, 'after'));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('leather boots');
+    expect(seen[0]).toContain('A small shop for shoes and clothing');
+    expect(seen[0]).toContain(new Date().toISOString().slice(0, 10));
+    // Another customer gets their own data; recorded chats keep separate runs and are not told the message.
+    await ask({ ...boots, id: 'm-2' }, 'before');
+    expect(seen).toHaveLength(2);
+    await ask(base, 'before');
+    await ask(base, 'after');
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).not.toContain('Can I return the shoes');
+  });
+
   it('falls back to a generated, schema-shaped result that stays consistent in the episode', async () => {
     let n = 0;
     registerScriptedModel('gen-sim', () => ({

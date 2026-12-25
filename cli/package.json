@@ -1,6 +1,6 @@
 {
   "name": "verctrl",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Rehearse every change to your AI app against real situations from your own users, and see what got better and what broke before you publish.",
   "keywords": [
     "ai",

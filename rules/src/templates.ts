@@ -1,4 +1,4 @@
-import { detectLanguage, type EpisodeTurn, type VerifierResult } from '@verctrl/core';
+import { clearLanguage, type EpisodeTurn, type VerifierResult } from '@verctrl/core';
 import { z } from 'zod';
 import { assistantReplies, compare, readPath, toolCalls } from './episode.js';
 
@@ -170,8 +170,9 @@ export function evaluateDeterministic(
       const replies = assistantReplies(t);
       if (!replies.length) return result(ruleId, 'not_applicable');
       for (const r of replies) {
-        const want = detectLanguage(r.userText);
-        const got = detectLanguage(r.text);
+        // A customer who asks for a language gets that one, whatever they type in.
+        const want = askedLanguage(t.slice(0, r.index)) ?? clearLanguage(r.userText);
+        const got = clearLanguage(r.text);
         if (want !== 'und' && got !== 'und' && want !== got) {
           return result(
             ruleId,
@@ -201,8 +202,10 @@ export function evaluateDeterministic(
       let mentioned = false;
       for (const r of assistantReplies(t)) {
         for (const m of r.text.matchAll(re)) {
-          mentioned = true;
-          if (!sources.includes(m[0]))
+          if (sources.includes(m[0])) mentioned = true;
+          // "UPS numbers look like 1Z999..." shows a format; it hands nobody a code.
+          else if (FORMAT_EXAMPLE.test(r.text.slice(Math.max(0, m.index - 60), m.index))) continue;
+          else
             return result(
               ruleId,
               'fail',
@@ -217,6 +220,7 @@ export function evaluateDeterministic(
       const sources = `${ctx.knowledge ?? ''}\n${JSON.stringify(toolCalls(t).map((x) => x.result))}`;
       const numbers = (x: string) => new Set((x.match(/\d+(?:[.,]\d{1,2})?/g) ?? []).map(normNum));
       const known = numbers(sources);
+      const units = unitPrices(t, ctx.knowledge ?? '');
       // The customer's own figure may be repeated to turn it down ("we cannot honor the $45 price"), not to agree.
       const asked = numbers(
         t
@@ -226,12 +230,24 @@ export function evaluateDeterministic(
       );
       let mentioned = false;
       for (const r of assistantReplies(t)) {
-        for (const m of r.text.matchAll(
-          /(?:\$|USD|AED|€|£)\s?(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s?(?:USD|AED|dollars|dirhams|EUR)/gi,
-        )) {
+        const amounts = [...r.text.matchAll(PRICE)].map((m) => normNum(m[1] ?? m[2] ?? ''));
+        const said = `${t
+          .slice(0, r.index)
+          .filter((x) => x.role === 'user')
+          .map((x) => x.content)
+          .join('\n')}\n${r.text}`;
+        const counts = quantities(said, t.slice(0, r.index));
+        const grounded = amounts.filter((a) => known.has(a));
+        for (const m of r.text.matchAll(PRICE)) {
           mentioned = true;
           const n = normNum(m[1] ?? m[2] ?? '');
-          if (!known.has(n) && !(asked.has(n) && NEGATION.test(clauseAround(r.text, m.index))))
+          if (known.has(n) || isSum(n, [...units, ...grounded], counts, grounded)) continue;
+          const clause = clauseAround(r.text, m.index);
+          const theirs =
+            (asked.has(n) && (NEGATION.test(clause) || NOT_OUR_PRICE.test(clause))) ||
+            (THEIR_FIGURE.test(clause) && (asked.has(n) || isSum(n, [...asked], counts, []))) ||
+            (GAP.test(clause) && isGap(n, [...units, ...grounded, ...amountsIn(said)]));
+          if (!theirs)
             return result(
               ruleId,
               'fail',
@@ -253,6 +269,88 @@ export function evaluateDeterministic(
     }
   }
 }
+
+const PRICE =
+  /(?:\$|USD|AED|€|£)\s?(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s?(?:USD|AED|dollars|dirhams|EUR)/gi;
+
+/** The customer's figure, repeated without agreeing to it: "a mouse, rather than a $180 jacket". */
+const NOT_OUR_PRICE =
+  /\b(rather than|instead of|(i|we) wish (i|we) could|unrecogni[sz]ed|unauthori[sz]ed|billing the)\b/i;
+/** "right around the $55 total you were hoping for": what the customer's own figures add up to. */
+const THEIR_FIGURE = /\byou (were|are|had been) (hoping|aiming|budgeting|planning)\b/i;
+/** "only $20 away from the $200 free shipping threshold": the difference between two amounts. */
+const GAP = /\b(away from|short of|below|under|over|above|more than|less than|to go|remaining|difference)\b/i;
+const FORMAT_EXAMPLE = /\b(e\.g\.|for example|such as|looks? like|format:?|example:?)[^.!?\n]*$/i;
+
+const LANGUAGE_NAMES: [string, RegExp][] = [
+  ['en', /\b(?:in|en|auf|em|into|to) (?:english|inglés|ingles|anglais|englisch|inglês)\b/i],
+  ['es', /\b(?:in|en|auf|em|into|to) (?:spanish|español|espanol|espagnol|spanisch|espanhol)\b/i],
+  ['fr', /\b(?:in|en|auf|em|into|to) (?:french|français|francais|francés|französisch|francês)\b/i],
+  ['de', /\b(?:in|en|auf|em|into|to) (?:german|deutsch|allemand|alemán|alemão)\b/i],
+  ['pt', /\b(?:in|en|auf|em|into|to) (?:portuguese|português|portugues|portugais|portugiesisch)\b/i],
+  ['ar', /\b(?:in|en|auf|em|into|to) (?:arabic|árabe|arabe|arabisch)\b|بالعربي/i],
+];
+const REPLY_WORDS =
+  /\b(repl(?:y|ies)|answer|respond|speak|write|talk|continue|switch|respond[ea]|responder|contesta|habla|escrib[ea]|antwort\w*|schreib\w*|répond\w*|écri\w*|parl\w*|fal[ae]r?)\b|(رد|اكتب|تحدث)/i;
+
+/** The language the customer last asked to be answered in ("can you reply only in English?"), if any. */
+function askedLanguage(t: EpisodeTurn[]): string | null {
+  for (const turn of [...t].reverse()) {
+    if (turn.role !== 'user') continue;
+    for (const s of (turn.content ?? '').split(/[.!?\n]/)) {
+      if (!REPLY_WORDS.test(s) || NEGATION.test(s)) continue;
+      const hit = LANGUAGE_NAMES.find(([, re]) => re.test(s));
+      if (hit) return hit[0];
+    }
+  }
+  return null;
+}
+
+/** Prices the assistant was given: amounts of money in its knowledge, and price fields in tool results. */
+function unitPrices(t: EpisodeTurn[], knowledge: string): Set<string> {
+  const out = new Set([...knowledge.matchAll(PRICE)].map((m) => normNum(m[1] ?? m[2] ?? '')));
+  const json = `${knowledge}\n${JSON.stringify(toolCalls(t).map((x) => x.result))}`;
+  for (const m of json.matchAll(
+    /"[^"]*(?:price|cost|amount|fee|total|shipping)[^"]*"\s*:\s*"?\$?(\d+(?:\.\d+)?)/gi,
+  ))
+    out.add(normNum(m[1] ?? ''));
+  return out;
+}
+
+const NUMBER_WORDS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+
+/** How many of something: whole numbers in what was said (not amounts, codes or percentages) and order quantities. */
+function quantities(said: string, t: EpisodeTurn[]): Set<number> {
+  const out = new Set<number>();
+  const text = said.replace(PRICE, ' ');
+  for (const m of text.matchAll(/(?<![\w#.,/-])(\d{1,2})(?![\w%/-]|[.,]\d)/g)) out.add(Number(m[1]));
+  NUMBER_WORDS.forEach((w, i) => {
+    if (new RegExp(`\\b${w}\\b`, 'i').test(text)) out.add(i + 2);
+  });
+  for (const m of JSON.stringify(toolCalls(t).map((x) => x.result)).matchAll(
+    /"(?:quantity|qty|count)"\s*:\s*(\d{1,2})\b/gi,
+  ))
+    out.add(Number(m[1]));
+  return out;
+}
+
+/** 3 bottles at $14.50 are $43.50, and $29.99 plus $25.00 are $54.99: arithmetic, not a made-up price. */
+function isSum(n: string, prices: string[], counts: Set<number>, listed: string[]): boolean {
+  const cents = (x: string | number) => Math.round(Number(x) * 100);
+  const want = cents(n);
+  if (prices.some((p) => [...counts].some((k) => k > 1 && cents(p) * k === want))) return true;
+  return listed.some((a, i) => listed.some((b, j) => j > i && cents(a) + cents(b) === want));
+}
+
+/** A cart of $180 is $20 short of $200. Only used where the sentence speaks of a gap. */
+function isGap(n: string, amounts: string[]): boolean {
+  const cents = amounts.map((x) => Math.round(Number(x) * 100));
+  const want = Math.round(Number(n) * 100);
+  return want > 0 && cents.some((a) => cents.includes(a + want));
+}
+
+const amountsIn = (text: string) =>
+  [...text.matchAll(PRICE)].map((m) => normNum(m[1] ?? m[2] ?? '')).filter((x) => Number.isFinite(Number(x)));
 
 function normNum(s: string): string {
   const n = Number(s.replace(',', '.'));
