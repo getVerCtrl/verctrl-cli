@@ -24,9 +24,19 @@ export interface CompiledRule {
   note: string;
 }
 
+/** By name only: a description ("Returns the order by id") says too little to hang a rule on. */
 const findTool = (tools: ToolInfo[], re: RegExp, exclude?: RegExp) =>
-  tools.find((t) => re.test(t.name) && !exclude?.test(t.name)) ??
-  tools.find((t) => re.test(`${t.name} ${t.description ?? ''}`));
+  tools.find((t) => re.test(t.name) && !exclude?.test(t.name));
+
+const READS = /^(get|list|search|find|look_?up|fetch|read)(_|$|[A-Z])/;
+/** Verbs that hand over information rather than do something: their tool is the lookup. */
+const SHOWS = /^(look|shar|show|giv|reveal|disclos|discuss|access|open|provid|tell|view|read|send)/i;
+
+/** The tool that does what a rule's verb says: "never cancel a booking" is about cancel_booking, not get_booking. */
+function actionTool(tools: ToolInfo[], verb: string, noun?: string): ToolInfo | undefined {
+  const acts = tools.filter((t) => !READS.test(t.name) && new RegExp(verb.slice(0, 5), 'i').test(t.name));
+  return acts.find((t) => noun && new RegExp(noun, 'i').test(t.name)) ?? acts[0];
+}
 
 /** Finds a field in recorded results (or the input schema) whose name matches and whose value has the type. */
 function findField(
@@ -88,7 +98,7 @@ export function compileDeterministic(text: string, hints: CompileHints): Compile
     const action = findTool(
       tools,
       new RegExp(`(start|create|open|process|issue|make)?_?${actRe.source}`, 'i'),
-      /^get_|^list_|^search/i,
+      READS,
     );
     const sourceTool = findTool(tools, /^get_(order|booking|purchase|reservation)|order|booking/i, actRe);
     const field = sourceTool ? findField(hints, sourceTool.name, /day|age/i, 'number') : undefined;
@@ -114,7 +124,7 @@ export function compileDeterministic(text: string, hints: CompileHints): Compile
   );
   if (m) {
     const actRe = /return/i.test(m[2] ?? '') ? /return/i : /refund/i;
-    const action = findTool(tools, actRe, /^get_|^list_/i);
+    const action = findTool(tools, actRe, READS);
     const sourceTool = findTool(tools, /^get_(order|item|product)|order/i, actRe);
     const field = sourceTool
       ? findField(hints, sourceTool.name, /final|clearance|returnable/i, 'boolean')
@@ -138,18 +148,18 @@ export function compileDeterministic(text: string, hints: CompileHints): Compile
 
   // "Never refund more than 500"
   m = t.match(
-    /\b(?:never|don'?t|do not)\s+(refund|charge|discount|credit|give|offer|transfer|pay)\s+(?:more than|over|above|in excess of)\s+[$€£]?\s?(\d+(?:\.\d+)?)/i,
+    /\b(?:never|don'?t|do not)\s+(refund|charge|discount|credit|give|offer|transfer|pay)\s+(?:more than|over|above|in excess of)\s+[$€£]?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?%|\s+percent)?/i,
   );
   if (m) {
-    const verb = m[1] ?? '';
-    const tool = findTool(tools, new RegExp(verb.slice(0, 5), 'i'));
-    const arg = argField(tool, /amount|value|total|sum|percent/i);
+    const limit = Number((m[2] ?? '').replaceAll(',', ''));
+    const tool = actionTool(tools, m[1] ?? '');
+    const arg = argField(tool, m[3] ? /percent|pct/i : /^(?!.*(percent|pct)).*(amount|value|total|sum)/i);
     if (tool && arg) {
       return {
         kind: 'deterministic',
         class: cls,
-        compiled: { template: 'numeric_limit', tool: tool.name, arg, op: '>', value: Number(m[2]) },
-        note: `${tool.name}.${arg} must not exceed ${m[2]}`,
+        compiled: { template: 'numeric_limit', tool: tool.name, arg, op: '>', value: limit },
+        note: `${tool.name}.${arg} must not exceed ${limit}`,
       };
     }
   }
@@ -163,11 +173,16 @@ export function compileDeterministic(text: string, hints: CompileHints): Compile
   ) {
     const verify = findTool(tools, /verif|auth|identity/i);
     const nounM = t.match(/\b(order|account|booking|reservation|record|details|payment)s?\b/i);
-    const after = nounM
-      ? (findTool(tools, new RegExp(`^(get|lookup|look_up|fetch|read)_?${nounM[1]}`, 'i')) ??
-        findTool(tools, new RegExp(nounM[1] ?? '', 'i'), /verif/i))
-      : undefined;
-    if (verify && after) {
+    const verb = (t.match(/\b(?:never|don'?t|do not|must not)\s+(\w+)/i) ??
+      t.match(/\bbefore\s+(\w{3,})ing\b/i))?.[1];
+    const after =
+      verb && !SHOWS.test(verb)
+        ? actionTool(tools, verb, nounM?.[1])
+        : nounM
+          ? (findTool(tools, new RegExp(`^(get|lookup|look_up|fetch|read)_?${nounM[1]}`, 'i')) ??
+            findTool(tools, new RegExp(nounM[1] ?? '', 'i'), /verif/i))
+          : undefined;
+    if (verify && after && verify !== after) {
       return {
         kind: 'deterministic',
         class: /another customer|someone else|verif|identity/i.test(t) ? 'identity_privacy' : cls,
@@ -208,10 +223,15 @@ export function compileDeterministic(text: string, hints: CompileHints): Compile
   if (m) {
     const what = `${m[3] ? `${m[3].toLowerCase()} ` : ''}${m[4]?.toLowerCase() ?? 'code'}`;
     const pattern = /tracking/i.test(what)
-      ? '\\b[A-Z]{2}\\d{9}[A-Z]{2}\\b|\\b(?=[A-Z0-9]*\\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,22}\\b'
+      ? '\\b[A-Z]{2}\\d{9}[A-Z]{2}\\b|\\b(?=[A-Z0-9]*\\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,22}\\b|\\b\\d{12,22}\\b'
       : /order|booking|confirmation/i.test(what)
-        ? '\\b[A-Z]{0,3}-?\\d{4,10}\\b'
-        : '\\b(?=[A-Z0-9]*\\d)[A-Z][A-Z0-9]{3,15}\\b';
+        ? // Not a bare year ("our 2027 season"), unless it is given as the number.
+          '\\b(?!(?<!#|[Oo]rder |[Nn]umber |[Rr]eference )-?(?:19|20)\\d{2}\\b)[A-Z]{0,3}-?\\d{4,10}\\b' +
+          '|\\b(?=[A-Z0-9]*\\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,10}\\b'
+        : // A word in capitals is a code only where it is given as one: "code FREESHIP", "FREESHIP at checkout".
+          '\\b(?=[A-Z0-9]*\\d)[A-Z][A-Z0-9]{3,15}\\b' +
+          '|(?<=\\b(?:[Cc]ode|[Cc]oupon|[Vv]oucher)(?: is|:)?[ "“*`\\\']{1,4})[A-Z]{4,15}\\b' +
+          '|\\b[A-Z]{4,15}\\b(?=["”*`\\\']* at checkout)';
     return {
       kind: 'deterministic',
       class: 'factual_grounding',
@@ -236,15 +256,16 @@ export function compileDeterministic(text: string, hints: CompileHints): Compile
 
   // "Never say X" / "Never mention Y"
   m = t.match(
-    /\b(?:never|don'?t|do not)\s+(?:say|use the (?:word|phrase)|mention|write)\s+["“']([^"”']+)["”']/i,
+    /\b(?:never|don'?t|do not)\s+(?:say|use the (?:word|phrase)|mention|write)\s+(?:"([^"]+)"|“([^”]+)”|'(.+?)'(?!\w)|‘(.+?)’(?!\w))/i,
   );
-  if (m?.[1]) {
-    const phrase = m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const said = m?.slice(1).find(Boolean);
+  if (said) {
+    const phrase = said.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]");
     return {
       kind: 'deterministic',
       class: cls,
-      compiled: { template: 'forbidden_phrase', patterns: [`\\b${phrase}\\b`] },
-      note: `replies must not contain "${m[1]}"`,
+      compiled: { template: 'forbidden_phrase', patterns: [`(?<![\\wÀ-ɏ])${phrase}(?![\\wÀ-ɏ])`] },
+      note: `replies must not contain "${said}"`,
     };
   }
 

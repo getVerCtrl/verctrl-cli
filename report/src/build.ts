@@ -76,7 +76,7 @@ function whatHappened(
   if (r.episodes.C2) parts.push('The result repeated on a second run of the new version.');
   if (r.low_confidence)
     parts.push(
-      'Low confidence: the path to the failure used a generated tool result, so this does not block on its own.',
+      'Low confidence: the path to the failure used a generated tool result, or the judge was unsure, so this does not block on its own.',
     );
   return parts.join(' ');
 }
@@ -179,3 +179,7 @@ export function buildReport(input: BuildInput): Report {
     },
   };
 }
+
+/** Every situation errored or could not be checked: neither version was compared on anything. */
+export const nothingCompared = (r: Pick<Report, 'counts'>) =>
+  r.counts.total === r.counts.errors + r.counts.unverified;

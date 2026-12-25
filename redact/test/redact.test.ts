@@ -178,7 +178,7 @@ describe('Redactor', () => {
     expect(r.redact('a@example.com 4111 1111 1111 1111')).toBe('<EMAIL_1> 4111 1111 1111 1111');
   });
 
-  it('redactValue walks objects and arrays, leaving keys and non-strings alone', () => {
+  it('redactValue walks objects and arrays, their keys, and numbers that are a card', () => {
     const r = new Redactor();
     const date = new Date(0);
     const input = {
@@ -191,8 +191,8 @@ describe('Redactor', () => {
     };
     const out = r.redactValue(input);
     expect(out).toEqual({
-      'a@example.com': '<EMAIL_1>',
-      n: 4111111111111111,
+      '<EMAIL_1>': '<EMAIL_1>',
+      n: '<CARD_1>',
       ok: true,
       nil: null,
       when: date,
@@ -250,5 +250,44 @@ describe('names', () => {
   it('masking twice changes nothing more', () => {
     const once = new Redactor().redact('my name is Jane Doe, DOB 1986-04-12');
     expect(new Redactor().redact(once)).toBe(once);
+  });
+});
+
+// Inputs from the code review of 25 December 2026 (docs/DECISIONS.md D114).
+describe('what used to slip through', () => {
+  const masked = (text: string) => new Redactor().redact(text);
+
+  it.each([
+    [
+      'Order SH4471 please refund to IBAN DE89370400440532013000',
+      'Order SH4471 please refund to IBAN <IBAN_1>',
+    ],
+    ['IBAN DE89-3704-0044-0532-0130-00 please', 'IBAN <IBAN_1> please'],
+    ['write to josé@example.com now', 'write to <EMAIL_1> now'],
+    ['write to anna@müller.de now', 'write to <EMAIL_1> now'],
+    ['jane@example.com- thanks', '<EMAIL_1>- thanks'],
+    ['联系jane@example.com谢谢', '联系<EMAIL_1>谢谢'],
+    ['pay with 4111.1111.1111.1111 please', 'pay with <CARD_1> please'],
+    ['pay with 4111\u00a01111\u00a01111\u00a01111 please', 'pay with <CARD_1> please'],
+    ['card-4111111111111111', 'card-<CARD_1>'],
+    ['my name is JANE DOE.', 'my name is <NAME_1>.'],
+    ['MY NAME IS JANE DOE AND I AM ANGRY', 'MY NAME IS <NAME_1> AND I AM ANGRY'],
+    ['My name is JANE DOE. Signed, Jane', 'My name is <NAME_1>. Signed, <NAME_1>'],
+  ])('%s', (text, want) => expect(masked(text)).toBe(want));
+
+  it.each(['score 0.4111111111111111', 'version 1.2.3.4', 'My name is NOT on the list'])(
+    'leaves alone: %s',
+    (text) => expect(masked(text)).toBe(text),
+  );
+
+  it('keys and numbers in JSON', () => {
+    const { trace } = redactTrace({
+      'jane@example.com': { card: 4111111111111111, phone: 971501234567, order: 971501234567, total: 12.5 },
+      phones: [971501234567],
+    });
+    expect(trace).toEqual({
+      '<EMAIL_1>': { card: '<CARD_1>', phone: '<PHONE_1>', order: 971501234567, total: 12.5 },
+      phones: ['<PHONE_1>'],
+    });
   });
 });

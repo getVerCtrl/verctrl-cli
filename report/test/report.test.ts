@@ -109,6 +109,22 @@ describe('report', () => {
     expect(plainChange('model.swap', null, 'model-a', 'model-b')).toBe('AI model changed: model-a → model-b');
   });
 
+  it('never says nothing broke when something got worse, or when nothing was checked', () => {
+    const r = (counts: Partial<Report['counts']>): Report => ({
+      ...report,
+      counts: { ...report.counts, worse: 0, ...counts },
+      verdict: { ...report.verdict, blocked: false },
+    });
+    const worse = renderHtml(r({ worse: 1 }));
+    expect(worse).toContain('Some answers got worse. Look before you publish');
+    expect(worse).toContain('Gate passed, 1 worse not blocking');
+    expect(worse).not.toContain('Nothing broke a rule');
+    expect(renderTerminal(r({ worse: 1 }))).toContain('pass, 1 worse not blocking');
+    expect(renderHtml(r({ unverified: 1 }))).not.toMatch(/Nothing broke a rule|Gate passed/);
+    expect(renderTerminal(r({ unverified: 1 }))).toContain('not enough tested');
+    expect(renderHtml(r({ same: 1 }))).toContain('Nothing broke a rule');
+  });
+
   it('renders the terminal summary without colour codes when colour is off', () => {
     const t = renderTerminal(report);
     expect(t).toContain('gate (no-regressions): blocked');

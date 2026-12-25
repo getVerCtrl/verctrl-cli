@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -9,6 +10,7 @@ import {
   hashText,
   hashValue,
   type Scenario,
+  sha256Hex,
   type Trace,
   type TraceFormat,
   WorldLock,
@@ -52,6 +54,30 @@ async function filesIn(p: string): Promise<string[]> {
   return out.sort();
 }
 
+/** Looks like JSON but neither the whole text nor its first line is. */
+function brokenJson(text: string): boolean {
+  const body = text.replace(/^\ufeff/, '').trim();
+  if (!/^[{[]/.test(body)) return false;
+  return [body, body.split('\n', 1)[0] ?? ''].every((x) => {
+    try {
+      JSON.parse(x);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** A secret kept on this machine, so an id made from a phone number cannot be turned back by trying numbers. */
+async function idSalt(repo: Repo): Promise<string> {
+  const p = repo.path('.verctrl', 'scenarios', 'id-salt');
+  const known = await readFile(p, 'utf8').catch(() => '');
+  if (known) return known;
+  const salt = randomBytes(16).toString('hex');
+  await writeFileEnsured(p, salt);
+  return salt;
+}
+
 export async function tracesImport(
   repo: Repo,
   ctx: Ctx,
@@ -69,11 +95,14 @@ export async function tracesImport(
   const masked: Record<string, number> = {};
   const warnings: string[] = [];
   let imported = 0;
+  let salt = '';
   for (const f of files) {
     const text = await readFile(f, 'utf8');
     const format = opts.format ?? detectFormat(f, text);
     if (!format) {
-      warnings.push(`${f}: format not recognised, pass --format`);
+      warnings.push(
+        `${f}: ${brokenJson(text) ? 'not valid JSON' : 'format not recognised, pass --format otel, langfuse, langsmith or chat'}`,
+      );
       continue;
     }
     const res = importTraces(text, format, f);
@@ -81,6 +110,11 @@ export async function tracesImport(
     for (const raw of res.traces) {
       // Redaction runs before anything is stored (SPEC section 9). One redactor per trace keeps tokens stable within it.
       const { trace, redactor } = redactTrace(raw, new Redactor());
+      // Masked, two customers' phone numbers are the same id and one chat would replace the other.
+      if (trace.id !== raw.id) {
+        salt ||= await idSalt(repo);
+        trace.id = `${trace.source}:${sha256Hex(`${salt}:${raw.id}`).slice(0, 16)}`;
+      }
       const map = redactor.tokenMap();
       for (const token of Object.keys(map)) {
         const kind = /^<([A-Z_]+)_\d+>$/.exec(token)?.[1] ?? 'OTHER';
@@ -91,6 +125,10 @@ export async function tracesImport(
       imported++;
     }
   }
+  if (!imported)
+    throw new UsageError(
+      `nothing was imported from ${target}${warnings.length ? `:\n${warnings.slice(0, 10).join('\n')}` : ': no files there'}`,
+    );
   await writeJsonl(paths(repo).traces, [...existing.values()]);
   await writeJsonl(paths(repo).tokens, [...tokens.values()]);
   ctx.log(
@@ -188,13 +226,14 @@ export async function worldBuild(
   };
   const unchanged =
     prev &&
-    hashValue({ ...prev, world: '', parent: null, calibration: null }) ===
-      hashValue({ ...body, version: 1, world: '', parent: null, calibration: null });
+    hashValue({ ...prev, built_on: '', world: '', parent: null, calibration: null }) ===
+      hashValue({ ...body, built_on: '', version: 1, world: '', parent: null, calibration: null });
   const n = Number(/^w-(\d+)$/.exec(prev?.world ?? '')?.[1] ?? '0');
   const lock = WorldLock.parse({
     version: 1,
     world: unchanged ? prev.world : `w-${n + 1}`,
     parent: unchanged ? prev.parent : (prev?.world ?? null),
+    ...(unchanged ? { built_on: prev.built_on } : { built_on: new Date().toISOString().slice(0, 10) }),
     ...body,
     calibration: unchanged
       ? prev.calibration

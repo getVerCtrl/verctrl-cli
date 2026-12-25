@@ -117,6 +117,8 @@ export const WorldLock = z.object({
   world: z.string(),
   agent: z.string(),
   parent: z.string().nullable(),
+  /** The day it was built (YYYY-MM-DD): made-up tools take it as today. */
+  built_on: z.string().optional(),
   scenarios: z.object({ count: z.number().int(), from_incidents: z.number().int(), index: nullableHash }),
   tool_twins: z
     .array(

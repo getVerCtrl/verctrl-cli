@@ -125,11 +125,17 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   program
     .command('checkout <ref>')
     .description("restore a snapshot's files")
-    .action(wrap(async (ctx, ref) => checkoutCommand(await repo(), ctx, ref as string)));
+    .option('--force', 'overwrite changes that are in no snapshot or commit')
+    .action(
+      wrap(async (ctx, ref, o) =>
+        checkoutCommand(await repo(), ctx, ref as string, o as { force?: boolean }),
+      ),
+    );
   program
     .command('rollback')
     .description('check out the previous snapshot')
-    .action(wrap(async (ctx) => rollbackCommand(await repo(), ctx)));
+    .option('--force', 'overwrite changes that are in no snapshot or commit')
+    .action(wrap(async (ctx, o) => rollbackCommand(await repo(), ctx, o as { force?: boolean })));
 
   const traces = program.command('traces').description('import production traces');
   traces
@@ -180,8 +186,10 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .action(
       wrap(async (ctx, text, o) => {
         const words = (text as string[]) ?? [];
+        // "Rule one" "Rule two": each quoted sentence is a rule. Words without quotes make one together.
+        const rules = words.every((w) => /\S\s+\S/.test(w)) ? words : [words.join(' ')];
         const j = await judgeFor();
-        await rulesAdd(await repo(), ctx, words.length ? [words.join(' ')] : [], o as never, j);
+        await rulesAdd(await repo(), ctx, rules, o as never, j);
       }),
     );
   rules

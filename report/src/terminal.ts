@@ -1,4 +1,5 @@
 import { shortHash } from '@verctrl/core';
+import { nothingCompared } from './build.js';
 import type { Report } from './schema.js';
 
 /** Blue for better, orange for worse (SPEC section 2). Respects NO_COLOR and non-TTY output. */
@@ -17,6 +18,12 @@ export function colours(enabled: boolean) {
 
 const pct = (x: number | null | undefined) =>
   x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(1)}%`;
+
+function gateWord(r: Report, c: ReturnType<typeof colours>): string {
+  if (r.verdict.blocked) return c.worse('blocked');
+  if (nothingCompared(r)) return c.worse('not enough tested');
+  return `${c.better('pass')}${r.counts.worse ? c.worse(`, ${r.counts.worse} worse not blocking`) : ''}`;
+}
 
 export function renderTerminal(r: Report, opts: { color?: boolean; worseLimit?: number } = {}): string {
   const c = colours(opts.color ?? false);
@@ -100,7 +107,7 @@ export function renderTerminal(r: Report, opts: { color?: boolean; worseLimit?: 
   }
 
   L.push('');
-  L.push(`gate (${r.verdict.gate}): ${r.verdict.blocked ? c.worse('blocked') : c.better('pass')}`);
+  L.push(`gate (${r.verdict.gate}): ${gateWord(r, c)}`);
   for (const reason of r.verdict.reasons) L.push(c.dim(`  ${reason}`));
   L.push(
     c.dim(

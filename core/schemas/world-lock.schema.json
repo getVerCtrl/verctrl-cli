@@ -17,6 +17,9 @@
     "parent": {
       "type": ["string", "null"]
     },
+    "built_on": {
+      "type": "string"
+    },
     "scenarios": {
       "type": "object",
       "properties": {

@@ -11,7 +11,7 @@ import {
 } from '@verctrl/core';
 import type { CacheStore, LlmClient, LlmRequest } from '@verctrl/llm';
 import type { VerifyOptions } from '@verctrl/rules';
-import type { WorldOptions } from '@verctrl/world';
+import { isMadeUp, type WorldOptions } from '@verctrl/world';
 import pLimit from 'p-limit';
 import { BudgetStop, runEpisode } from './episode.js';
 import type { AgentRuntime } from './runtime.js';
@@ -20,6 +20,8 @@ export interface Side {
   /** agent.lock hash of this side. */
   id: string;
   agent: AgentRuntime;
+  /** What the episode cache keys this side on besides `id`: for an http agent, its source. Null: never cached. */
+  version?: string | null;
 }
 
 export interface WorldSide {
@@ -124,12 +126,17 @@ export function classifyVerifier(
   return 'same';
 }
 
-/** A failure is low confidence when the trajectory up to it used a generated tool result, or a judge was unsure. */
-function lowConfidence(e: Episode | undefined, ruleId: string): boolean {
+/**
+ * A failure is low confidence when the trajectory up to it used a generated tool result, or a judge was unsure.
+ * With `generatedIsFine` only the judge counts: a made-up customer's tools are all generated, and both versions
+ * get the same answers.
+ */
+function lowConfidence(e: Episode | undefined, ruleId: string, generatedIsFine = false): boolean {
   if (!e) return false;
   const r = e.results.find((x) => x.rule_id === ruleId);
   if (r?.outcome !== 'fail') return false;
   if (r.kind === 'judge' && (r.confidence ?? 1) < 0.5) return true;
+  if (generatedIsFine) return false;
   const upto = r.turn ?? e.transcript.length - 1;
   return e.transcript.slice(0, upto + 1).some((t) => t.provenance === 'simulated:generated');
 }
@@ -160,6 +167,7 @@ export async function runComparison(plan: RunPlan): Promise<Comparison> {
       scenario: s,
       agent: side.agent,
       snapshot: side.id,
+      ...(side.version !== undefined ? { version: side.version } : {}),
       world: world.id,
       worldOptions: world.options,
       run_index,
@@ -353,6 +361,8 @@ function assess(
   const b2 = episodes.B2 ? byRule(episodes.B2) : undefined;
   const c1 = byRule(episodes.C1);
   const c2 = episodes.C2 ? byRule(episodes.C2) : undefined;
+  // Made up, and seen on both runs of the new version and neither of the old one.
+  const confirmed = isMadeUp(s) && !!b2 && !!c2;
   const verifiers: Record<string, Classification> = {};
   const worseRequired: string[] = [];
   const blocking: string[] = [];
@@ -370,7 +380,8 @@ function assess(
     if (c === 'noisy') anyNoisy = true;
     if (c === 'worse' && rule.severity === 'required' && reliable.has(rule.id)) {
       worseRequired.push(rule.id);
-      const low = lowConfidence(episodes.C1, rule.id) || lowConfidence(episodes.C2, rule.id);
+      const low =
+        lowConfidence(episodes.C1, rule.id, confirmed) || lowConfidence(episodes.C2, rule.id, confirmed);
       if (!low) blocking.push(rule.id);
     }
     if (c === 'worse' && !reliable.has(rule.id)) anyNoisy = true;
@@ -422,9 +433,10 @@ function decide(
     const n = results.filter((r) => {
       const runs = [r.episodes.C1, r.episodes.C2].filter(Boolean) as Episode[];
       return (
-        runs.length > 0 &&
-        runs.every((e) => byRule(e).get(rule.id)?.outcome === 'fail') &&
-        !runs.some((e) => lowConfidence(e, rule.id))
+        r.blocking.includes(rule.id) ||
+        (runs.length > 0 &&
+          runs.every((e) => byRule(e).get(rule.id)?.outcome === 'fail') &&
+          !runs.some((e) => lowConfidence(e, rule.id)))
       );
     }).length;
     if (n) {

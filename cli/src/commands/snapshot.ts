@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import {
   type AgentLock,
   canonicalYaml,
@@ -16,9 +16,12 @@ import type { Ctx } from '../context.js';
 import { git, loadConfig, loadRules, type Repo, UsageError, writeFileEnsured } from '../repo.js';
 import {
   buildSnapshot,
-  findSnapshot,
+  componentFiles,
+  configAt,
+  hasBlob,
   readLockFrom,
   resolveSource,
+  SETUP_FILES,
   type SnapshotSource,
   snapshotIndex,
   storeSnapshot,
@@ -60,9 +63,23 @@ export async function commitSnapshot(
       ...Object.keys(built.files),
     ].filter((p) => !p.includes('#') && existsSync(repo.path(p)));
     await git(repo.root, ['add', '--', ...paths]);
-    const staged = await git(repo.root, ['diff', '--cached', '--name-only']);
-    if (staged) {
-      await git(repo.root, ['commit', '-m', opts.message]);
+    // Only these files: whatever else is staged stays staged.
+    const staged = (
+      await git(repo.root, [
+        'diff',
+        '--cached',
+        '--relative',
+        '--no-renames',
+        '--name-only',
+        '-z',
+        '--',
+        ...paths,
+      ])
+    )
+      .split('\0')
+      .filter(Boolean);
+    if (staged.length) {
+      await git(repo.root, ['commit', '--only', '-m', opts.message, '--', ...staged]);
       commit = await git(repo.root, ['rev-parse', 'HEAD']);
     }
   }
@@ -262,52 +279,53 @@ export async function explainCommand(repo: Repo, ctx: Ctx, ref: string): Promise
   ctx.result({ hash: hashValue(lock), lock, explanation: lines });
 }
 
-export async function checkoutCommand(repo: Repo, ctx: Ctx, ref: string): Promise<void> {
-  const m = await findSnapshot(repo, ref);
-  let lock: AgentLock;
-  const restored: string[] = [];
-  if (m) {
-    const { blobSource } = await import('../snapshot.js');
-    const src = blobSource(repo, m);
-    // `path#name` entries are values read from a source file; the file itself is stored and restored.
-    for (const p of Object.keys(m.files).filter((f) => !f.includes('#'))) {
-      const content = await src.read(p);
-      if (content !== null) {
-        await writeFileEnsured(repo.path(p), content);
-        restored.push(p);
-      }
-    }
-    lock = m.lock;
-  } else {
-    if (!repo.git) throw new UsageError(`no snapshot ${ref}`);
-    const { source, lock: l } = await resolveSource(repo, ref);
-    if (!l) throw new UsageError(`${ref} has no agent.lock`);
-    for (const f of [...new Set(l.prompt.files.map((x) => x.path.split('#')[0] as string))]) {
-      const c = await source.read(f);
-      if (c !== null) {
-        await writeFileEnsured(repo.path(f), c);
-        restored.push(f);
-      }
-    }
-    const config = await loadConfig(repo);
-    for (const pattern of [
-      ...config.components.tools.map((t) => t.split('#')[0] as string),
-      ...config.components.context,
-      ...config.components.knowledge.map((k) => k.path),
-    ]) {
-      for (const p of await source.list(pattern)) {
-        const c = await source.read(p);
-        if (c !== null) {
-          await writeFileEnsured(repo.path(p), c);
-          restored.push(p);
-        }
-      }
-    }
-    lock = l;
+/** Whether what is on disk can be got back: it is committed in git, or stored with a snapshot. */
+async function isSaved(repo: Repo, path: string, content: Buffer): Promise<boolean> {
+  if (await hasBlob(repo, content)) return true;
+  if (!repo.git) return false;
+  const tracked = await git(repo.root, ['ls-files', '--', `:(literal)${path}`]).catch(() => '');
+  return !!tracked && !(await git(repo.root, ['status', '--porcelain', '--', `:(literal)${path}`]));
+}
+
+export async function checkoutCommand(
+  repo: Repo,
+  ctx: Ctx,
+  ref: string,
+  opts: { force?: boolean } = {},
+): Promise<void> {
+  const { source, lock } = await resolveSource(repo, ref);
+  if (!lock) throw new UsageError(`${ref} has no agent.lock`);
+  const now = workingTree(repo);
+  const config = await loadConfig(repo);
+  const wanted = new Map<string, Buffer>();
+  const files = source.files ?? (await componentFiles(source, await configAt(source, config)));
+  for (const p of [...files, ...SETUP_FILES]) {
+    const b = await source.bytes(p);
+    if (b) wanted.set(p, b);
   }
+  // Component files the snapshot does not have would still be part of the agent: they go.
+  const extra = (await componentFiles(now, config)).filter((p) => !wanted.has(p));
+
+  const restored: string[] = [];
+  const unsaved: string[] = [];
+  for (const p of [...wanted.keys(), ...extra]) {
+    const b = await now.bytes(p);
+    const want = wanted.get(p);
+    // Up to 0.1.4 a snapshot held binary files decoded as text: such a copy of an unchanged file is no change.
+    if (b && (want?.equals(b) || want?.equals(Buffer.from(b.toString('utf8'))))) continue;
+    if (want) restored.push(p);
+    if (b && !(await isSaved(repo, p, b))) unsaved.push(p);
+  }
+  if (unsaved.length && !opts.force)
+    throw new UsageError(
+      `these files have changes that are in no snapshot or commit, and would be lost:\n${unsaved.map((p) => `  ${p}`).join('\n')}\n` +
+        'Save them first (verctrl commit), or pass --force to lose them.',
+    );
+  for (const p of restored) await writeFileEnsured(repo.path(p), wanted.get(p) as Buffer);
+  for (const p of extra) await rm(repo.path(p));
   await writeFileEnsured(repo.path('agent.lock'), LOCK_HEADER + canonicalYaml(lock));
   ctx.log(
-    `restored agent@${shortHash(hashValue(lock))}: ${restored.length} file${restored.length === 1 ? '' : 's'}`,
+    `restored agent@${shortHash(hashValue(lock))}: ${restored.length} file${restored.length === 1 ? '' : 's'} written${extra.length ? `, ${extra.length} removed (${extra.join(', ')})` : ''}`,
   );
   if (lock.model.name.startsWith('$')) ctx.log(ctx.c.dim(`  model comes from ${lock.model.name}`));
   else
@@ -316,15 +334,15 @@ export async function checkoutCommand(repo: Repo, ctx: Ctx, ref: string): Promis
         `  model pinned to ${lock.model.provider}/${lock.model.name}: set it in your environment if it comes from an env var`,
       ),
     );
-  ctx.result({ hash: hashValue(lock), restored });
+  ctx.result({ hash: hashValue(lock), restored, removed: extra });
 }
 
-export async function rollbackCommand(repo: Repo, ctx: Ctx): Promise<void> {
+export async function rollbackCommand(repo: Repo, ctx: Ctx, opts: { force?: boolean } = {}): Promise<void> {
   const cur = await currentLock(repo);
   const index = await snapshotIndex(repo);
   const curHash = cur ? hashValue(cur) : null;
   const i = curHash ? index.map((e) => e.hash).lastIndexOf(curHash) : -1;
   const prev = i > 0 ? index[i - 1] : index.at(-2);
   if (!prev) throw new UsageError('there is no earlier snapshot to roll back to');
-  await checkoutCommand(repo, ctx, prev.hash);
+  await checkoutCommand(repo, ctx, prev.hash, opts);
 }

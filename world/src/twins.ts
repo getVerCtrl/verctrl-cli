@@ -45,6 +45,8 @@ export interface WorldOptions {
   };
   /** What the app is for, in a sentence or two, so made-up records fit the business. */
   app?: string;
+  /** The day made-up tools take as today (YYYY-MM-DD), so their answers stay the same overnight. */
+  today?: string;
   /** Tool input schemas, for generated results. */
   toolSchemas?: Record<string, Record<string, unknown>>;
 }
@@ -87,7 +89,6 @@ export class EpisodeWorld {
   private readonly states = new Map<string, unknown>();
   private readonly generated = new Map<string, unknown>();
   private calls = 0;
-  private readonly today = new Date().toISOString().slice(0, 10);
   readonly provenanceCounts: Record<string, number> = {};
 
   constructor(
@@ -208,7 +209,7 @@ export class EpisodeWorld {
                   ...(madeUp
                     ? {
                         ...(this.opts.app ? { app: this.opts.app } : {}),
-                        today: this.today,
+                        today: this.opts.today ?? new Date().toISOString().slice(0, 10),
                         customer: { message: this.scenario.first_message, goal: this.scenario.goal },
                       }
                     : {}),

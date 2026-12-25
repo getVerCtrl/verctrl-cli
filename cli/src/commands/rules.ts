@@ -45,6 +45,7 @@ export async function rulesAdd(
     throw new UsageError(
       'give the rule text, e.g. verctrl rules add "Never promise a delivery date", or --library <support|commerce|booking|internal|all>',
     );
+  if (opts.id && items.length > 1) throw new UsageError('--id names one rule: add them one at a time');
   const taken = new Set(file.rules.map((r) => r.id));
   if (opts.id && taken.has(opts.id))
     throw new UsageError(`a rule with the id ${opts.id} already exists. Choose another --id.`);

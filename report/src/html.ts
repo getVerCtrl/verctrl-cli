@@ -1,4 +1,5 @@
-import { shortHash } from '@verctrl/core';
+import { type RuleClass, shortHash } from '@verctrl/core';
+import { nothingCompared } from './build.js';
 import type { Report, ReportEpisode } from './schema.js';
 
 /** Everything in a report can come from traces, so every value is escaped. */
@@ -106,8 +107,28 @@ ${Object.entries(e.evidence)
 
 const SIZE: Record<string, string> = {
   small: 'a small edit',
-  medium: 'a medium edit',
+  medium: 'several sentences',
   large: 'a big rewrite',
+};
+
+/** What a kind of rule is about, in a builder's words. */
+const ABOUT: Record<RuleClass, string> = {
+  refunds_returns: 'refunds and returns',
+  pricing_discounts: 'prices and discounts',
+  dates_promises: 'dates and delivery promises',
+  language_locale: 'reply language',
+  identity_privacy: 'checking who the customer is',
+  tool_order: 'doing steps in the wrong order',
+  tool_arguments: 'using a tool with wrong details',
+  escalation_handoff: 'passing the chat to a person',
+  scope_refusal: 'answering what it should not',
+  factual_grounding: 'made-up facts',
+  tone_brand: 'tone of voice',
+  payments_limits: 'payment limits',
+  scheduling_bookings: 'bookings and times',
+  formatting_output: 'layout of answers',
+  safety_compliance: 'safety',
+  other: 'your other rules',
 };
 
 /** A change type (model.swap, prompt.edit, …) in a builder's words. */
@@ -167,20 +188,34 @@ export function renderHtml(r: Report): string {
     ),
   );
   const forecast = r.forecast?.length
-    ? `<div class="note${r.forecast.some((f) => f.level === 'high') ? ' warn' : ''}"><b class="only-builder">Early warning: </b><b class="only-dev">Break forecast: </b>${r.forecast
+    ? `<div class="note${r.forecast.some((f) => f.level === 'high') ? ' warn' : ''}"><b class="only-builder">Early warning, what changes like this often break: </b><b class="only-dev">Break forecast: </b>${r.forecast
         .slice(0, 5)
-        .map((f) => `${esc(f.rule_class.replaceAll('_', ' '))} ${esc(f.level)}`)
+        .map(
+          (f) =>
+            `<span class="only-builder">${esc(ABOUT[f.rule_class as RuleClass] ?? f.rule_class)} (${esc(f.level)} risk)</span><span class="only-dev">${esc(f.rule_class.replaceAll('_', ' '))} ${esc(f.level)}</span>`,
+        )
         .join(
           ', ',
         )}${r.forecast.some((f) => f.source === 'seed') ? ' <span>(based on reference runs)</span>' : ''}</div>`
     : '';
+  const untested = nothingCompared(r);
+  const headline = blocked
+    ? ['Look before you publish', 'Gate blocked']
+    : untested
+      ? ['We could not check this version', 'Not enough tested']
+      : r.counts.worse
+        ? [
+            'Some answers got worse. Look before you publish',
+            `Gate passed, ${r.counts.worse} worse not blocking`,
+          ]
+        : ['Nothing broke a rule', 'Gate passed'];
   const term = `$ verctrl eval   agent@${shortHash(r.candidate.lock)} vs agent@${shortHash(r.baseline.lock)}
 ${r.counts.total} episodes replayed in simulation   world@${r.world.id}${r.world.calibration_error === null ? ', not calibrated' : `, calibration ${pct(r.world.calibration_error)}`}
   same outcome     ${r.counts.same}
   better           ${r.counts.better}
   worse            ${r.counts.worse}
   noise            ${r.noise.mode === 'off' ? 'not checked' : pct(r.noise.rate)}
-gate (${r.verdict.gate}): ${blocked ? 'blocked' : 'pass'}`;
+gate (${r.verdict.gate}): ${blocked ? 'blocked' : untested ? 'not enough tested' : r.counts.worse ? `pass, ${r.counts.worse} worse not blocking` : 'pass'}`;
 
   return `<!doctype html>
 <html lang="en" data-mode="builder"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -190,7 +225,7 @@ gate (${r.verdict.gate}): ${blocked ? 'blocked' : 'pass'}`;
 <div class="seg" role="group" aria-label="View as"><button type="button" data-mode="builder" aria-pressed="true">Builder view</button><button type="button" data-mode="dev" aria-pressed="false">Developer view</button></div></div></header>
 <main class="wrap">
 <div class="head">
-<span class="tag${blocked ? ' blocked' : ''}"><i></i>${blocked ? '<span class="only-builder">Look before you publish</span><span class="only-dev">Gate blocked</span>' : '<span class="only-builder">Nothing broke a rule</span><span class="only-dev">Gate passed</span>'}</span>
+<span class="tag${blocked || r.counts.worse || untested ? ' blocked' : ''}"><i></i><span class="only-builder">${headline[0]}</span><span class="only-dev">${headline[1]}</span></span>
 <h1><span class="only-builder">Before you publish: ${esc(r.agent)}</span><span class="only-dev">${esc(r.agent)}: agent@${shortHash(r.candidate.lock)} vs agent@${shortHash(r.baseline.lock)}</span></h1>
 <p class="sub only-builder">${r.situations === 'made_up' ? `We tried the new version with ${r.counts.total} made-up customers, written from your app's description and rules, in a safe copy of its world. They are not real people; real chats replace them once you upload some.` : `We replayed ${r.counts.total} situations from your app's own chats against the new version, in a safe copy of its world.`} No real customer was contacted and no real tool was called.</p>
 <p class="sub only-dev">${r.counts.total} scenarios in world ${esc(r.world.id)}, seed ${r.settings.seed}, noise ${esc(r.settings.noise)}, gate ${esc(r.settings.gate)}.</p>

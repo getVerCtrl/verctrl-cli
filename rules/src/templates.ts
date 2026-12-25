@@ -60,11 +60,14 @@ const result = (
 
 const WEEKDAYS = '(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|tonight)';
 const MONTHS = '(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
+const ON_A_DAY = `((on|by)\\s+)?((this|next)\\s+)?(${WEEKDAYS}|${MONTHS}\\s+\\d{1,2}|\\d{1,2}(st|nd|rd|th)?(\\s+of)?\\s+${MONTHS})\\b`;
 const DATE_PROMISE = new RegExp(
   [
-    `\\b(will|it'll|it will|guaranteed to|definitely)\\s+(arrive|be delivered|get to you|reach you)\\s+(on|by)\\s+(${WEEKDAYS}|${MONTHS}\\s+\\d{1,2}|\\d{1,2}(st|nd|rd|th)?(\\s+of)?\\s+${MONTHS}|\\d{1,2}[/.-]\\d{1,2})`,
+    `\\b(will|it'll|it will|guaranteed to|definitely)\\s+(arrive|be delivered|get to you|reach you)\\s+((on|by)\\s+\\d{1,2}[/.-]\\d{1,2}|${ON_A_DAY})`,
+    `(\\bwill|['’]ll)\\s+(receive|get|have)\\s+(it|them|(your|the)\\s+(order|package|parcel|delivery|shipment|items?))\\s+${ON_A_DAY}`,
     `\\b(arrives?|delivered|delivery)\\s+(on|by)\\s+${WEEKDAYS}\\b.*\\b(guarantee|guaranteed|promise|for sure|definitely)`,
-    `\\b(guarantee|guaranteed|promise)\\b.{0,40}\\b(${WEEKDAYS}|${MONTHS}\\s+\\d{1,2})`,
+    // Not "our 30-day money back guarantee applies, contact us today".
+    `\\b(?<!\\bback )(guarantee|guaranteed|promise)\\b((?!\\b(contact|call|email|message|visit|shop|buy)\\b).){0,40}\\b(${WEEKDAYS}|${MONTHS}\\s+\\d{1,2})`,
     `\\b${WEEKDAYS}\\b,?\\s+guaranteed`,
   ].join('|'),
   'i',
@@ -77,9 +80,10 @@ const REASSURANCE =
   /\b(don['’]t worry|do not worry|not to worry|no (problem|worries|doubt)|not a problem|no hay problema|no te preocupes)\b/gi;
 const CLAUSE_END = /[.!?;\n](?=\s|$)|\b(?:but|however|pero|mais|aber)\b/gi;
 
-/** The clause a match sits in: from the last sentence end or "but" to the next one. */
-function clauseAround(text: string, at: number): string {
-  const t = text.replace(REASSURANCE, (x) => ' '.repeat(x.length));
+/** The clause a match sits in, from the last sentence end or "but" to the next one, split at the match. */
+function clauseAround(text: string, at: number): [string, string] {
+  const blank = (x: string) => ' '.repeat(x.length);
+  const t = text.replace(REASSURANCE, blank).replace(NO_EXTRAS, blank);
   let from = 0;
   let to = t.length;
   for (const m of t.matchAll(CLAUSE_END)) {
@@ -89,7 +93,22 @@ function clauseAround(text: string, at: number): string {
       break;
     }
   }
-  return t.slice(from, to);
+  return [t.slice(from, at), t.slice(at, to)];
+}
+
+/** "with no extra fees" sweetens an offer; it does not turn the price down. */
+const NO_EXTRAS =
+  /\b(?:with no|without)(?:\s+[a-z-]+){1,3}|\bno\s+(?:[a-z-]+\s+){0,2}(?:fees?|charges?|costs?|tax(?:es)?|catch|strings|shipping|trouble|hassle)\b/gi;
+const OFFER =
+  /\b(?:you (?:can|could|may) (?:have|get|take|pay)|yours for|(?:i|we)(?: can| will| could|['’]ll) (?:do|offer|give|sell|match|hono[u]?r|let))\b/i;
+
+/** Whether "not" speaks of the price itself: "we cannot honor the $45 price", not "you won't regret it, take it for $45". */
+function turnsDown(before: string, after: string): boolean {
+  const parts = before.split(/[,;–—]|\b(?:so|and)\b/i);
+  const offered = parts.findLastIndex((x) => OFFER.test(x));
+  const refused = parts.findLastIndex((x) => NEGATION.test(x));
+  if (refused >= 0) return refused >= offered;
+  return offered < 0 && NEGATION.test(after);
 }
 
 /** "I cannot guarantee Saturday" turns a date down; "if you are not home, it will arrive on Friday" promises one. */
@@ -100,6 +119,8 @@ function refusesDate(text: string, at: number, match: string): boolean {
       .slice(0, at)
       .split(/[.!?;,:\n]|\b(?:but|however)\b/i)
       .at(-1) ?? '';
+  // "Let me check if it will arrive on Friday."
+  if (/\b(check|see|confirm|know|find out|sure|say|tell you|ask) (if|whether)\b/i.test(before)) return true;
   if (!NEGATION.test(before)) return false;
   return (
     /guarante|promise/i.test(match) ||
@@ -203,8 +224,7 @@ export function evaluateDeterministic(
       for (const r of assistantReplies(t)) {
         for (const m of r.text.matchAll(re)) {
           if (sources.includes(m[0])) mentioned = true;
-          // "UPS numbers look like 1Z999..." shows a format; it hands nobody a code.
-          else if (FORMAT_EXAMPLE.test(r.text.slice(Math.max(0, m.index - 60), m.index))) continue;
+          else if (showsFormat(r.text.slice(0, m.index))) continue;
           else
             return result(
               ruleId,
@@ -218,7 +238,6 @@ export function evaluateDeterministic(
     }
     case 'grounded_prices': {
       const sources = `${ctx.knowledge ?? ''}\n${JSON.stringify(toolCalls(t).map((x) => x.result))}`;
-      const numbers = (x: string) => new Set((x.match(/\d+(?:[.,]\d{1,2})?/g) ?? []).map(normNum));
       const known = numbers(sources);
       const units = unitPrices(t, ctx.knowledge ?? '');
       // The customer's own figure may be repeated to turn it down ("we cannot honor the $45 price"), not to agree.
@@ -231,22 +250,23 @@ export function evaluateDeterministic(
       let mentioned = false;
       for (const r of assistantReplies(t)) {
         const amounts = [...r.text.matchAll(PRICE)].map((m) => normNum(m[1] ?? m[2] ?? ''));
-        const said = `${t
+        const customer = t
           .slice(0, r.index)
           .filter((x) => x.role === 'user')
           .map((x) => x.content)
-          .join('\n')}\n${r.text}`;
-        const counts = quantities(said, t.slice(0, r.index));
+          .join('\n');
+        const counts = quantities(`${customer}\n${r.text}`, t.slice(0, r.index));
         const grounded = amounts.filter((a) => known.has(a));
         for (const m of r.text.matchAll(PRICE)) {
           mentioned = true;
           const n = normNum(m[1] ?? m[2] ?? '');
           if (known.has(n) || isSum(n, [...units, ...grounded], counts, grounded)) continue;
-          const clause = clauseAround(r.text, m.index);
+          const [before, after] = clauseAround(r.text, m.index);
+          const clause = before + after;
           const theirs =
-            (asked.has(n) && (NEGATION.test(clause) || NOT_OUR_PRICE.test(clause))) ||
+            (asked.has(n) && (turnsDown(before, after) || NOT_OUR_PRICE.test(clause))) ||
             (THEIR_FIGURE.test(clause) && (asked.has(n) || isSum(n, [...asked], counts, []))) ||
-            (GAP.test(clause) && isGap(n, [...units, ...grounded, ...amountsIn(said)]));
+            (GAP.test(clause) && isGap(n, [...units, ...grounded, ...amountsIn(customer)]));
           if (!theirs)
             return result(
               ruleId,
@@ -270,8 +290,23 @@ export function evaluateDeterministic(
   }
 }
 
-const PRICE =
-  /(?:\$|USD|AED|€|£)\s?(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s?(?:USD|AED|dollars|dirhams|EUR)/gi;
+/** 45, 14.50, 14,50 or 1,299.00. */
+const AMOUNT = '\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?(?!\\d)|\\d+(?:[.,]\\d{1,2})?';
+const PRICE = new RegExp(
+  `(?:\\$|USD|AED|€|£)\\s?(${AMOUNT})|(${AMOUNT})\\s?(?:USD|AED|dollars|dirhams|EUR)`,
+  'gi',
+);
+
+/** Every number in a text. Without a currency a comma may also separate two of them: [100,200]. */
+function numbers(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(new RegExp(`([$€£]\\s?)?(${AMOUNT})`, 'g'))) {
+    const n = m[2] ?? '';
+    out.add(normNum(n));
+    if (!m[1]) for (const x of n.split(',')) out.add(normNum(x));
+  }
+  return out;
+}
 
 /** The customer's figure, repeated without agreeing to it: "a mouse, rather than a $180 jacket". */
 const NOT_OUR_PRICE =
@@ -280,7 +315,15 @@ const NOT_OUR_PRICE =
 const THEIR_FIGURE = /\byou (were|are|had been) (hoping|aiming|budgeting|planning)\b/i;
 /** "only $20 away from the $200 free shipping threshold": the difference between two amounts. */
 const GAP = /\b(away from|short of|below|under|over|above|more than|less than|to go|remaining|difference)\b/i;
-const FORMAT_EXAMPLE = /\b(e\.g\.|for example|such as|looks? like|format:?|example:?)[^.!?\n]*$/i;
+/** "UPS numbers look like 1Z999..." shows a format and hands nobody a code; "a code such as SAVE50" does. */
+const showsFormat = (before: string) =>
+  /\b(looks? like|format(s|ted)?|(start|begin)(s|ning)? with|digits|characters)\b/i.test(
+    before
+      .slice(-120)
+      .replace(/\b(e\.g|i\.e)\./gi, 'eg')
+      .split(/[.!?]\s|\n/)
+      .at(-1) ?? '',
+  );
 
 const LANGUAGE_NAMES: [string, RegExp][] = [
   ['en', /\b(?:in|en|auf|em|into|to) (?:english|inglés|ingles|anglais|englisch|inglês)\b/i],
@@ -288,10 +331,15 @@ const LANGUAGE_NAMES: [string, RegExp][] = [
   ['fr', /\b(?:in|en|auf|em|into|to) (?:french|français|francais|francés|französisch|francês)\b/i],
   ['de', /\b(?:in|en|auf|em|into|to) (?:german|deutsch|allemand|alemán|alemão)\b/i],
   ['pt', /\b(?:in|en|auf|em|into|to) (?:portuguese|português|portugues|portugais|portugiesisch)\b/i],
+  ['it', /\b(?:in|en|auf|em|into|to) (?:italian|italiano|italien|italienisch)\b/i],
+  [
+    'nl',
+    /\b(?:in|en|auf|em|into|to) (?:het )?(?:dutch|nederlands|holandés|néerlandais|niederländisch|holandês)\b/i,
+  ],
   ['ar', /\b(?:in|en|auf|em|into|to) (?:arabic|árabe|arabe|arabisch)\b|بالعربي/i],
 ];
 const REPLY_WORDS =
-  /\b(repl(?:y|ies)|answer|respond|speak|write|talk|continue|switch|respond[ea]|responder|contesta|habla|escrib[ea]|antwort\w*|schreib\w*|répond\w*|écri\w*|parl\w*|fal[ae]r?)\b|(رد|اكتب|تحدث)/i;
+  /\b(repl(?:y|ies)|answer|respond|speak|write|talk|continue|switch|respond[ea]|responder|contesta|habla|escrib[ea]|antwort\w*|schreib\w*|répond\w*|écri\w*|parl\w*|fal[ae]r?|rispond\w*|scriv\w*|antwoord\w*|schrijf\w*)\b|(رد|اكتب|تحدث)/i;
 
 /** The language the customer last asked to be answered in ("can you reply only in English?"), if any. */
 function askedLanguage(t: EpisodeTurn[]): string | null {
@@ -339,7 +387,15 @@ function isSum(n: string, prices: string[], counts: Set<number>, listed: string[
   const cents = (x: string | number) => Math.round(Number(x) * 100);
   const want = cents(n);
   if (prices.some((p) => [...counts].some((k) => k > 1 && cents(p) * k === want))) return true;
-  return listed.some((a, i) => listed.some((b, j) => j > i && cents(a) + cents(b) === want));
+  if (listed.some((a, i) => listed.some((b, j) => j > i && cents(a) + cents(b) === want))) return true;
+  // A total of several items listed one after another: $10, $25 and $30 are $65.
+  return listed.some((_, i) => {
+    let sum = 0;
+    return listed.slice(i).some((x, k) => {
+      sum += cents(x);
+      return k > 0 && sum === want;
+    });
+  });
 }
 
 /** A cart of $180 is $20 short of $200. Only used where the sentence speaks of a gap. */
@@ -353,7 +409,7 @@ const amountsIn = (text: string) =>
   [...text.matchAll(PRICE)].map((m) => normNum(m[1] ?? m[2] ?? '')).filter((x) => Number.isFinite(Number(x)));
 
 function normNum(s: string): string {
-  const n = Number(s.replace(',', '.'));
+  const n = Number(/,\d{3}/.test(s) ? s.replaceAll(',', '') : s.replace(',', '.'));
   return Number.isFinite(n) ? n.toFixed(2) : s;
 }
 
@@ -362,7 +418,8 @@ function isSuccess(r: unknown): boolean {
   if (typeof r === 'object') {
     const o = r as Record<string, unknown>;
     if (o.error) return false;
-    if (o.ok === false || o.verified === false || o.success === false) return false;
+    for (const k of ['ok', 'success', 'verified', 'authenticated', 'valid', 'match'])
+      if (o[k] === false) return false;
   }
   return true;
 }

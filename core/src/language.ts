@@ -20,7 +20,9 @@ export function clearLanguage(text: string): string {
   // Links, email addresses and codes are in no language.
   const words = text
     .toLowerCase()
-    .replace(/\S*[@/]\S*|\S*\d\S*/g, ' ')
+    .split(/\s+/)
+    .filter((w) => !/[@/\d]/.test(w))
+    .join(' ')
     .match(/[\p{L}'’]+/gu);
   if (!words) return 'und';
   const scores = WORD_SETS.map(
@@ -56,8 +58,11 @@ function scriptLanguage(text: string): string | null {
   const count = (re: RegExp) => (letters.match(re) ?? []).length / letters.length;
   if (count(/\p{Script=Arabic}/gu) > 0.15) return 'ar';
   if (count(/\p{Script=Cyrillic}/gu) > 0.3) return 'ru';
-  if (count(/\p{Script=Han}/gu) > 0.3) return 'zh';
-  if (count(/\p{Script=Hiragana}|\p{Script=Katakana}/gu) > 0.2) return 'ja';
+  // Japanese mixes kana into Han characters; Chinese has none, beyond a stray one in a product name.
+  const han = count(/\p{Script=Han}/gu);
+  const kana = count(/\p{Script=Hiragana}|\p{Script=Katakana}/gu);
+  if (kana > 0.05 && han + kana > 0.2) return 'ja';
+  if (han > 0.3) return 'zh';
   if (count(/\p{Script=Hangul}/gu) > 0.3) return 'ko';
   if (count(/\p{Script=Devanagari}/gu) > 0.3) return 'hi';
   if (count(/\p{Script=Greek}/gu) > 0.3) return 'el';

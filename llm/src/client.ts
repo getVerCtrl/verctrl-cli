@@ -25,6 +25,8 @@ const KEY_HELP: Partial<Record<Provider, string>> = {
   google: 'set GEMINI_API_KEY (or GOOGLE_API_KEY)',
 };
 
+export const keyHelp = (p: Provider) => KEY_HELP[p] ?? 'set its API key';
+
 /** A model call was needed but no key for its provider is set: say which key, instead of an SDK error. */
 export class MissingCredentialsError extends Error {
   constructor(
@@ -32,7 +34,7 @@ export class MissingCredentialsError extends Error {
     public readonly purpose: string,
   ) {
     super(
-      `verCtrl needs ${/^[aeiou]/.test(provider) ? 'an' : 'a'} ${provider} key for this (${purpose.replaceAll('_', ' ')}): ${KEY_HELP[provider] ?? 'set its API key'}. ` +
+      `verCtrl needs ${/^[aeiou]/.test(provider) ? 'an' : 'a'} ${provider} key for this (${purpose.replaceAll('_', ' ')}): ${keyHelp(provider)}. ` +
         "To use another provider for verCtrl's own models, set eval.judge (and eval.counterparty) in .verctrl/config.yaml.",
     );
     this.name = 'MissingCredentialsError';

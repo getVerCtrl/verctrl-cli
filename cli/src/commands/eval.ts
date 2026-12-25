@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   type AgentLock,
   type Config,
-  Config as ConfigSchema,
   changeTypes,
   ExitCode,
   editSize,
@@ -19,6 +19,7 @@ import {
 import {
   fsCache,
   hasCredentials,
+  keyHelp,
   LlmClient,
   PROVIDER_HOSTS,
   priceFor,
@@ -36,7 +37,6 @@ import {
   TwinHost,
   type WorldOptions,
 } from '@verctrl/world';
-import { parse } from 'yaml';
 import type { Ctx } from '../context.js';
 import {
   git,
@@ -52,6 +52,7 @@ import {
   type BuiltSnapshot,
   blobSource,
   buildSnapshot,
+  configAt,
   findSnapshot,
   resolveSource,
   type SnapshotSource,
@@ -84,23 +85,75 @@ export async function loadFixtureModels(repo: Repo) {
   for (const [name, fn] of Object.entries(mod.default ?? {})) registerScriptedModel(name, fn);
 }
 
+/** A port nothing else uses, chosen by the system. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+/** The branch this change goes to, when CI says so (the check action sets VERCTRL_DEFAULT_BRANCH). */
+const BASE_BRANCH_ENV = [
+  'GITHUB_BASE_REF',
+  'CI_MERGE_REQUEST_TARGET_BRANCH_NAME',
+  'VERCTRL_DEFAULT_BRANCH',
+  'CI_DEFAULT_BRANCH',
+];
+
+/**
+ * The commit this work branched off. Never a silent HEAD: in CI that is the change itself, and a change
+ * compared with itself always passes.
+ */
+async function mergeBase(repo: Repo): Promise<string> {
+  const named = BASE_BRANCH_ENV.map((k) => process.env[k]).find(Boolean);
+  const candidates = named
+    ? [`origin/${named}`, named]
+    : ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master'];
+  for (const b of candidates) {
+    if (!(await git(repo.root, ['rev-parse', '--verify', '--quiet', `${b}^{commit}`]).catch(() => '')))
+      continue;
+    const base = await git(repo.root, ['merge-base', 'HEAD', b]).catch(() => '');
+    if (base) return base;
+    throw new UsageError(
+      `no common commit with ${b} in this clone. Fetch the full history (fetch-depth: 0 in actions/checkout, GIT_DEPTH: 0 in GitLab), or pass --baseline <ref|hash>`,
+    );
+  }
+  throw new UsageError(
+    named
+      ? `the base branch ${named} is not in this clone: git fetch origin ${named}, or pass --baseline <ref|hash>`
+      : 'cannot tell which branch to compare with. Pass --baseline <branch>, for example --baseline develop, or --baseline HEAD for your uncommitted changes',
+  );
+}
+
+/**
+ * On the target branch itself (CI after a merge) the common commit is the change: what came before it is the
+ * commit it was added to. Uncommitted work is compared with the last commit, as everywhere else.
+ */
+async function beforeMerge(repo: Repo, base: string): Promise<string> {
+  const run = (...args: string[]) => git(repo.root, args).catch(() => '');
+  if (base !== (await run('rev-parse', 'HEAD'))) return base;
+  if (await run('status', '--porcelain', '--untracked-files=no')) return base;
+  const parent = await run('rev-parse', '--verify', '--quiet', 'HEAD^1');
+  if (!parent && (await run('rev-parse', '--is-shallow-repository')) === 'true')
+    throw new UsageError(
+      'the commit before this one is not in this clone. Fetch the full history (fetch-depth: 0 in actions/checkout, GIT_DEPTH: 0 in GitLab), or pass --baseline <ref|hash>',
+    );
+  return parent && (await run('ls-tree', '--name-only', parent, 'agent.lock')) ? parent : base;
+}
+
 async function defaultBaseline(
   repo: Repo,
+  ci: boolean,
 ): Promise<{ ref: string; source: SnapshotSource; lock: AgentLock | null }> {
-  if (repo.git) {
-    let base = 'HEAD';
-    for (const b of ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) {
-      const ok = await git(repo.root, ['rev-parse', '--verify', '--quiet', b]).catch(() => '');
-      if (ok) {
-        base = (await git(repo.root, ['merge-base', 'HEAD', b]).catch(() => '')) || 'HEAD';
-        break;
-      }
-    }
-    const head = await git(repo.root, ['rev-parse', 'HEAD']).catch(() => '');
-    if (head) {
-      const r = await resolveSource(repo, base);
-      return { ref: base, ...r };
-    }
+  if (repo.git && (await git(repo.root, ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => ''))) {
+    const common = await mergeBase(repo);
+    const ref = ci ? await beforeMerge(repo, common) : common;
+    return { ref, ...(await resolveSource(repo, ref)) };
   }
   const committed = await currentLock(repo);
   if (committed) {
@@ -110,13 +163,6 @@ async function defaultBaseline(
   throw new UsageError(
     'no baseline: commit a snapshot first (verctrl commit -m "baseline"), or pass --baseline <ref|hash>',
   );
-}
-
-async function configAt(src: SnapshotSource, fallback: Config): Promise<Config> {
-  const raw = await src.read('.verctrl/config.yaml');
-  if (!raw) return fallback;
-  const r = ConfigSchema.safeParse(parse(raw));
-  return r.success ? r.data : fallback;
 }
 
 export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Promise<void> {
@@ -134,7 +180,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   const candidate = await buildSnapshot(workingTree(repo), config, rules, await currentLock(repo));
   const base = opts.baseline
     ? { ref: opts.baseline, ...(await resolveSource(repo, opts.baseline)) }
-    : await defaultBaseline(repo);
+    : await defaultBaseline(repo, !!opts.ci);
   const baseConfig = await configAt(base.source, config);
   const baseline = await buildSnapshot(base.source, baseConfig, rules, base.lock);
   const baselineHash = base.lock ? hashValue(base.lock) : baseline.hash;
@@ -171,7 +217,9 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
       return undefined;
     }
     if (!hasCredentials(m.provider)) {
-      limitations.push(`no credentials for ${m.provider} (${what}, ${m.model}): ${without}`);
+      limitations.push(
+        `no credentials for ${m.provider} (${what}, ${m.model}; ${keyHelp(m.provider)}): ${without}`,
+      );
       return undefined;
     }
     return m;
@@ -194,7 +242,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     : undefined;
   if (!hasCredentials(candidate.lock.model.provider) && config.runtime.kind !== 'http') {
     throw new UsageError(
-      `no credentials for ${candidate.lock.model.provider}, which runs the agent itself. Set its API key (or run \`ant auth login\` for Anthropic).`,
+      `no credentials for ${candidate.lock.model.provider}, which runs the agent itself: ${keyHelp(candidate.lock.model.provider)}.`,
     );
   }
   for (const r of [judge, counterparty, generated]) if (r) providers.add(r.provider);
@@ -217,6 +265,21 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     cache: fsCache(repo.path('.verctrl', 'cache', 'llm')),
     budgetUsd: opts.budget ?? config.eval.budget_usd,
   });
+  // The budget counts dollars, so it cannot stop a model whose price is unknown.
+  const paid = [judge, counterparty, generated].map((m) => m && ([m.provider, m.model] as const));
+  if (config.runtime.kind !== 'http')
+    for (const { lock } of [baseline, candidate]) paid.push([lock.model.provider, lock.model.name]);
+  const unpriced = [
+    ...new Set(paid.flatMap((m) => (m && m[0] !== 'fixture' && !priceFor(m[0], m[1]) ? [m.join('/')] : []))),
+  ];
+  if (unpriced.length && llm.mode === 'live') {
+    const why = `no price is known for ${unpriced.join(', ')}, so the budget of $${opts.budget ?? config.eval.budget_usd} cannot stop it`;
+    const how = `set VERCTRL_PRICES='${JSON.stringify(Object.fromEntries(unpriced.map((m) => [m, { input: 1, output: 4 }])))}' with its prices per million tokens (0 for a model you run yourself)`;
+    // A cap asked for on the command line is a promise; the default one is a precaution.
+    if (opts.ci && opts.budget !== undefined) throw new UsageError(`${why}: ${how}`);
+    limitations.push(why);
+    ctx.log(ctx.c.worse(`warning: ${why}. To count it, ${how}.`));
+  }
   const episodeCache = fsCache(repo.path('.verctrl', 'cache', 'episodes'));
 
   // Twins: hand-written ones run in an isolated process.
@@ -246,6 +309,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
           },
         }
       : {}),
+    today: world.built_on ?? new Date().toISOString().slice(0, 10),
     toolSchemas: Object.fromEntries(candidate.tools.map((t) => [t.name, t.input_schema])),
   };
 
@@ -269,18 +333,26 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     ): Promise<Side> => {
       if (cfg.runtime.kind === 'http') {
         let cwd = repo.root;
-        if (which === 'baseline' && repo.git && base.source.label.startsWith('git ')) {
-          cwd = await mkdtemp(join(tmpdir(), 'verctrl-baseline-'));
-          await rm(cwd, { recursive: true, force: true });
-          await git(repo.root, ['worktree', 'add', '--detach', cwd, base.ref]);
+        // The server's own code is not in agent.lock: the baseline is cached by its git tree, the candidate never.
+        let version: string | null = null;
+        if (which === 'baseline') {
+          const { commit } = base.source;
+          if (!commit)
+            throw new UsageError(
+              'the http runtime starts the old version of your server from git: pass a git ref as --baseline, not a snapshot',
+            );
+          const top = await mkdtemp(join(tmpdir(), 'verctrl-baseline-'));
+          await rm(top, { recursive: true, force: true });
+          await git(repo.root, ['worktree', 'add', '--detach', top, commit]);
           cleanup.push(async () => {
-            await git(repo.root, ['worktree', 'remove', '--force', cwd]).catch(() => undefined);
+            await git(repo.root, ['worktree', 'remove', '--force', top]).catch(() => undefined);
           });
+          const folder = await git(repo.root, ['rev-parse', '--show-prefix']);
+          cwd = join(top, folder);
+          const tree = await git(repo.root, ['rev-parse', `${commit}^{tree}`]);
+          version = hashValue({ tree, folder, runtime: cfg.runtime });
         }
-        const port =
-          18000 +
-          (Number.parseInt(randomBytes(2).toString('hex'), 16) % 2000) +
-          (which === 'baseline' ? 1 : 0);
+        const port = await freePort();
         const agent = new HttpAgent({
           start: cfg.runtime.start ?? '',
           turn_url: cfg.runtime.turn_url ?? '',
@@ -292,11 +364,12 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
         });
         await agent.start();
         cleanup.push(() => agent.stop());
-        return { id, agent };
+        return { id, agent, version };
       }
       const m = resolveModel(cfg.components.model, 'agent', snap.lock.model.provider);
       return {
         id,
+        ...(m.base_url ? { version: m.base_url } : {}),
         agent: new BuiltinAgent(
           {
             provider: snap.lock.model.provider,
@@ -447,14 +520,15 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     ctx.log(renderTerminal(report, { color: ctx.color }));
     ctx.log(ctx.c.dim(`report: ${join('.verctrl', 'runs', runId, 'report.html')}`));
     ctx.result(report);
-    // A run where too much failed to execute must never pass the gate.
-    const tooManyErrors = cmp.counts.total > 0 && cmp.counts.errors / cmp.counts.total > 0.05;
-    if (tooManyErrors)
+    // A run where too much could not be tested must never pass the gate.
+    const { total, errors, unverified } = cmp.counts;
+    const tooFewTested = total === 0 || (errors + unverified) / total > 0.05;
+    if (tooFewTested)
       process.stderr.write(
-        `verctrl: ${cmp.counts.errors} of ${cmp.counts.total} scenarios errored; the result is not trustworthy. First error: ${firstError(cmp)}\n`,
+        `verctrl: ${errors + unverified} of ${total} scenarios could not be tested (${errors} errored, ${unverified} had a tool call nothing could answer); the result is not trustworthy. First error: ${firstError(cmp)}\n`,
       );
     ctx.exit(
-      report.partial || tooManyErrors
+      report.partial || tooFewTested
         ? ExitCode.Infrastructure
         : report.verdict.blocked
           ? ExitCode.Blocked

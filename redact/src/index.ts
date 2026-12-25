@@ -152,8 +152,14 @@ const FILE_EXTENSIONS = new Set([
   'ttf',
 ]);
 
-const EMAIL_RE =
-  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9_+-])?@((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+([A-Za-z]{2,24}))(?![A-Za-z0-9-]|\.[A-Za-z0-9])/g;
+// Letters with accents and other alphabets count too: josé@example.com, anna@müller.de. Scripts written
+// without spaces (Chinese, Japanese) do not, or the sentence around an address would become part of it.
+const AL = '\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{M}0-9';
+const EMAIL_RE = new RegExp(
+  `(?<![${AL}._%+-])[${AL}](?:[${AL}._%+-]{0,62}[${AL}_+-])?` +
+    `@((?:[${AL}](?:[${AL}-]{0,61}[${AL}])?\\.)+([A-Za-z]{2,24}|[${AL}]{2,24}))(?![A-Za-z0-9]|[.-][A-Za-z0-9])`,
+  'gu',
+);
 
 function findEmails(text: string, out: Candidate[]): void {
   for (const m of text.matchAll(EMAIL_RE)) {
@@ -190,9 +196,11 @@ function cardBrandMatches(digits: string): boolean {
   );
 }
 
-// Digit groups joined by single spaces or dashes. Groups are tried on boundaries so trailing numbers
+// Digit groups joined by single spaces, dashes or dots. Groups are tried on boundaries so trailing numbers
 // (an expiry, a quantity) do not spoil an otherwise valid card.
-const DIGIT_RUN_RE = /(?<![\w.,/-])\d+(?:[ -]\d+)*(?![\w-]|[.,/]\d)/g;
+const DIGIT_RUN_RE = /(?<![\w.,/]|\d-)\d+(?:[ \u00a0\u202f.-]\d+)*(?!\w|-\w|[.,/]\d)/g;
+// 4111.1111.1111.1111 is a card; the digits after the point in 0.4111111111111111 are not.
+const DOTTED_CARD_RE = /^\d{4}(?:\.\d{4,6}){2,}(?:\.\d+)?$/;
 
 function groupsOf(run: string, offset: number): { start: number; end: number; digits: string }[] {
   const groups: { start: number; end: number; digits: string }[] = [];
@@ -217,10 +225,12 @@ function findCards(text: string, out: Candidate[]): void {
       }
       for (let k = spans.length - 1; k >= 0; k--) {
         const { j, digits } = spans[k]!;
-        if (cardBrandMatches(digits) && luhnValid(digits)) {
-          const start = groups[i]!.start;
-          const end = groups[j]!.end;
-          out.push({ kind: 'CARD', start, end, value: text.slice(start, end), norm: digits });
+        const start = groups[i]!.start;
+        const end = groups[j]!.end;
+        const value = text.slice(start, end);
+        const dotted = value.includes('.') || (i > 0 && text[start - 1] === '.');
+        if (cardBrandMatches(digits) && luhnValid(digits) && (!dotted || DOTTED_CARD_RE.test(value))) {
+          out.push({ kind: 'CARD', start, end, value, norm: digits });
           matched = j;
           break;
         }
@@ -230,11 +240,14 @@ function findCards(text: string, out: Candidate[]): void {
   }
 }
 
-const IBAN_RUN_RE = /(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}[A-Za-z0-9]*(?: [A-Za-z0-9]+)*/g;
+// Every place an IBAN could start is tried: an order number before it (SH4471) looks like a start as well.
+const IBAN_START_RE = /(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}/g;
+const IBAN_RUN_RE = /[A-Za-z0-9]+(?:[ \u00a0-][A-Za-z0-9]+)*/;
 
 function findIbans(text: string, out: Candidate[]): void {
-  for (const m of text.matchAll(IBAN_RUN_RE)) {
-    const tokens = [...m[0].matchAll(/[A-Za-z0-9]+/g)];
+  for (const m of text.matchAll(IBAN_START_RE)) {
+    const run = IBAN_RUN_RE.exec(text.slice(m.index, m.index + 50))?.[0] ?? '';
+    const tokens = [...run.matchAll(/[A-Za-z0-9]+/g)];
     let compact = '';
     let best: { end: number; norm: string } | undefined;
     for (const t of tokens) {
@@ -423,6 +436,8 @@ const NAME_1_4 = new RegExp(
   `${NAME_WORD}(?: (?:(?:de|del|della|da|dos|van|von|der|den|bin|bint|al|el|la) ){0,2}(?:${NAME_WORD}|\\p{Lu}\\.)){0,3}`,
   'uy',
 );
+/** "MY NAME IS JANE DOE AND": the capitals up to the first ordinary word. */
+const CAPS_NAME = /\p{Lu}[\p{Lu}\p{M}'’-]+(?: \p{Lu}[\p{Lu}\p{M}'’-]+){0,3}(?![\p{L}\p{N}])/uy;
 const LOWER_NAME = /\p{Ll}[\p{L}'’-]+(?: \p{Ll}[\p{L}'’-]+)?(?=\s*(?:[,.!;\n]|and\b|$))/uy;
 const SAYS_NAME =
   /(?<![\p{L}\p{N}])(?:my (?:full )?name(?: is|'s|’s)|(?:full|customer|account|first|last) name ?[:=]|name:|je m['’]appelle|mon nom est|me llamo|mi nombre es|ich heiße|mein name ist|mi chiamo|meu nome é|me chamo)\s{1,2}/giu;
@@ -432,13 +447,18 @@ const SIGNED = /(?:regards|sincerely|cheers|yours truly),?\s*\n?\s*/giu;
 // Capitalised words that follow the same phrases without being a name.
 const NOT_NAMES = new Set(
   (
-    'a an the i in on at not no now still very so just from your our my his her their this that it its is was are to for with about ' +
+    'a an the and or but want need have please i in on at not no now still very so just from your our my his her their this that it its is was are to for with about ' +
     'order orders number customer customers support service team account manager agent bot assistant invoice return refund delivery ' +
     'monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december ' +
     'new north south east west saint san los las united great british american english french german spanish italian indian arabic muslim christian ' +
     'urgent important black white premium gold silver vip ok okay yes hello hi dear sir madam wrong spelled spelt misspelled incorrect missing different correct listed'
   ).split(' '),
 );
+const upToWord = (value?: string) => {
+  const words = value?.split(' ') ?? [];
+  const end = words.findIndex((w) => NOT_NAMES.has(w.toLowerCase()));
+  return (end < 0 ? words : words.slice(0, end)).join(' ') || undefined;
+};
 const isName = (value: string, min: number) => {
   const words = value.split(' ');
   return words.length >= min && !words.some((w) => NOT_NAMES.has(w.toLowerCase().replace(/[.’'].*$/, '')));
@@ -452,7 +472,7 @@ function findNames(text: string, out: Candidate[]): void {
         re.lastIndex = start;
         return re.exec(text)?.[0];
       };
-      const value = read(NAME_1_4) ?? (o.lower ? read(LOWER_NAME) : undefined);
+      const value = read(NAME_1_4) ?? (o.lower ? (upToWord(read(CAPS_NAME)) ?? read(LOWER_NAME)) : undefined);
       if (!value || !isName(value, min)) continue;
       const end = start + value.length;
       if (o.end && !/^[\s.,!]*$/.test(text.slice(end))) continue;
@@ -496,6 +516,7 @@ function detect(text: string, kinds: ReadonlySet<PiiKind>): Candidate[] {
   return resolve(cands).filter((c) => kinds.has(c.kind));
 }
 
+const PHONE_KEY_RE = /phone|mobile|tel(?:$|_)|whats_?app|msisdn|cell(?:$|_)|fax/i;
 const ALL_KIND_SET: ReadonlySet<PiiKind> = new Set(ALL_KINDS);
 const NAME_ONLY: ReadonlySet<PiiKind> = new Set<PiiKind>(['NAME']);
 /** First names that are also ordinary words: masked in the full name, never on their own. */
@@ -549,7 +570,7 @@ export class Redactor {
     return out + text.slice(pos);
   }
 
-  /** Deep-walks arrays and plain objects, redacting string values. Keys and non-strings are left alone. */
+  /** Deep-walks arrays and plain objects, redacting strings, keys, and numbers that are a card, an id or a phone. */
   redactValue(value: unknown): unknown {
     // Names first, over everything: "Hi Jane" may come before "my name is Jane Doe".
     if (this.#kinds.has('NAME')) this.#scan(value, new WeakSet());
@@ -573,6 +594,12 @@ export class Redactor {
     const token = known ?? this.#tokenFor(f);
     if (known) this.#byValue.set(`NAME:${f.norm}`, known);
     this.#names.set(f.value, token);
+    // Said in capitals, written normally elsewhere.
+    if (f.value === f.value.toUpperCase()) {
+      const normal = parts.map((p) => p.slice(0, 1) + p.slice(1).toLowerCase());
+      this.#names.set(normal.join(' '), token);
+      parts.push(...normal);
+    }
     for (const part of parts)
       if (part.length >= 3 && /^\p{Lu}/u.test(part) && !WORDS_TOO.has(part) && !this.#names.has(part))
         this.#names.set(part, token);
@@ -596,22 +623,33 @@ export class Redactor {
     return Object.fromEntries(this.#originals);
   }
 
-  #walk(value: unknown, seen: WeakMap<object, unknown>): unknown {
+  /** A card, id or phone number stored as a number. Only its field name tells a phone from an order number. */
+  #number(value: number, key: string): unknown {
+    const digits = String(value);
+    if (!/^\d{8,19}$/.test(digits)) return value;
+    if (this.#kinds.has('PHONE') && digits.length <= 15 && PHONE_KEY_RE.test(key))
+      return this.#tokenFor({ kind: 'PHONE', start: 0, end: digits.length, value: digits, norm: digits });
+    const found = detect(digits, this.#kinds).find((f) => f.kind === 'CARD' || f.kind === 'GOV_ID');
+    return found ? this.#tokenFor(found) : value;
+  }
+
+  #walk(value: unknown, seen: WeakMap<object, unknown>, key = ''): unknown {
     if (typeof value === 'string') return this.redact(value);
+    if (typeof value === 'number') return this.#number(value, key);
     if (value === null || typeof value !== 'object') return value;
     const cached = seen.get(value);
     if (cached !== undefined) return cached;
     if (Array.isArray(value)) {
       const arr: unknown[] = [];
       seen.set(value, arr);
-      for (const item of value) arr.push(this.#walk(item, seen));
+      for (const item of value) arr.push(this.#walk(item, seen, key));
       return arr;
     }
     const proto = Object.getPrototypeOf(value) as unknown;
     if (proto !== Object.prototype && proto !== null) return value;
     const obj: Record<string, unknown> = proto === null ? Object.create(null) : {};
     seen.set(value, obj);
-    for (const [k, v] of Object.entries(value)) obj[k] = this.#walk(v, seen);
+    for (const [k, v] of Object.entries(value)) obj[this.redact(k)] = this.#walk(v, seen, k);
     return obj;
   }
 

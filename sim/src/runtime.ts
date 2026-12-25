@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { EpisodeTurn, Provider } from '@verctrl/core';
@@ -160,12 +160,21 @@ export class HttpAgent implements AgentRuntime {
   }
 
   async start(): Promise<void> {
+    try {
+      await this.launch();
+    } catch (e) {
+      await this.stop();
+      throw e;
+    }
+  }
+
+  private async launch(): Promise<void> {
     if (this.spec.tools === 'proxy') await this.startToolServer();
     const cmd = this.spec.start.replaceAll('$PORT', String(this.spec.port));
     this.proc = spawn(cmd, {
       cwd: this.spec.cwd,
       shell: true,
-      detached: true,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
@@ -196,7 +205,6 @@ export class HttpAgent implements AgentRuntime {
       }
       await new Promise((r) => setTimeout(r, 250));
     }
-    await this.stop();
     throw new Error(`agent server did not become healthy at ${health} within the timeout:\n${log}`);
   }
 
@@ -302,7 +310,10 @@ export class HttpAgent implements AgentRuntime {
   }
 
   async stop() {
-    if (this.proc?.pid) {
+    if (this.proc?.pid && process.platform === 'win32') {
+      // The shell's child is the server: end the whole tree.
+      spawnSync('taskkill', ['/pid', String(this.proc.pid), '/T', '/F'], { stdio: 'ignore' });
+    } else if (this.proc?.pid) {
       try {
         process.kill(-this.proc.pid, 'SIGTERM');
       } catch {
@@ -310,6 +321,7 @@ export class HttpAgent implements AgentRuntime {
       }
     }
     this.proc = null;
+    this.toolServer?.closeAllConnections();
     await new Promise<void>((r) => (this.toolServer ? this.toolServer.close(() => r()) : r()));
     this.toolServer = null;
   }

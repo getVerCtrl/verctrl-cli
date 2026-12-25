@@ -1,8 +1,10 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { build } from 'esbuild';
+import { dirname, join, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { sha256Hex } from '@verctrl/core';
+import { build, type Plugin } from 'esbuild';
 
 /**
  * Runs hand-written (and cloud-synthesised) twins in a separate Node process with the permission
@@ -64,6 +66,30 @@ export interface TwinSource {
   code?: string;
 }
 
+/**
+ * Bundling runs outside the sandbox, so a twin may only pull in its own project's files and installed
+ * packages, and inline (synthesised) code no files at all.
+ */
+function onlyFrom(root: string | null): Plugin {
+  return {
+    name: 'only-from',
+    setup(b) {
+      b.onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) =>
+        root && (path.startsWith(root + sep) || path.includes(`${sep}node_modules${sep}`))
+          ? undefined
+          : { errors: [{ text: `a twin cannot import ${path}: it is outside the project` }] },
+      );
+    },
+  };
+}
+
+/** The folder that holds .verctrl, or else the twin's own folder. */
+async function projectOf(file: string): Promise<string> {
+  const dir = dirname(await realpath(file));
+  const at = `${dir}${sep}`.lastIndexOf(`${sep}.verctrl${sep}`);
+  return at > 0 ? dir.slice(0, at) : dir;
+}
+
 export class TwinHost {
   private child: ChildProcess | null = null;
   private dir = '';
@@ -73,10 +99,17 @@ export class TwinHost {
     { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
   >();
   readonly tools = new Set<string>();
+  /** Hash of the bundled twin code, imports included. */
+  hash = '';
 
   static async start(sources: TwinSource[], opts: { callTimeoutMs?: number } = {}): Promise<TwinHost> {
     const host = new TwinHost(opts.callTimeoutMs ?? 5000);
-    await host.init(sources);
+    try {
+      await host.init(sources);
+    } catch (e) {
+      await host.stop();
+      throw e;
+    }
     return host;
   }
 
@@ -97,7 +130,9 @@ export class TwinHost {
         platform: 'neutral',
         write: false,
         logLevel: 'silent',
+        plugins: [onlyFrom(s.file ? await projectOf(s.file) : null)],
       });
+      this.hash = sha256Hex(`${this.hash}\n${s.tool}\n${out.outputFiles[0]?.text ?? ''}`);
       const file = join(this.dir, `${s.tool.replace(/[^a-zA-Z0-9_-]/g, '_')}.mjs`);
       await writeFile(file, out.outputFiles[0]?.text ?? '');
       bundles.push({ tool: s.tool, file });
@@ -132,7 +167,7 @@ export class TwinHost {
       else w.reject(new Error(String(m.error)));
     });
     for (const b of bundles) {
-      await this.send({ op: 'load', tool: b.tool, file: b.file });
+      await this.send({ op: 'load', tool: b.tool, file: pathToFileURL(b.file).href });
       this.tools.add(b.tool);
     }
   }

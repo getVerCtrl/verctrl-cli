@@ -2,6 +2,7 @@ import {
   canonicalYaml,
   type Episode,
   type EpisodeTurn,
+  hashValue,
   type Rule,
   type Scenario,
   sha256Hex,
@@ -16,7 +17,7 @@ import {
   trackUsage,
 } from '@verctrl/llm';
 import { type VerifyOptions, verifyAll } from '@verctrl/rules';
-import { Counterparty, EpisodeWorld, type WorldOptions } from '@verctrl/world';
+import { Counterparty, EpisodeWorld, isMadeUp, type WorldOptions } from '@verctrl/world';
 import type { AgentRuntime } from './runtime.js';
 
 export interface EpisodeSpec {
@@ -34,25 +35,49 @@ export interface EpisodeSpec {
   verify: VerifyOptions;
   max_turns: number;
   timeout_ms: number;
-  /** Transcripts are cached by (snapshot, world, scenario, seed, run_index) so baselines are paid once (SPEC 12). */
+  /** What the agent's cached transcripts depend on, when that is more than the snapshot. Null: never cached. */
+  version?: string | null;
+  /** Transcripts are cached by everything that shapes them (see episodeKey) so baselines are paid once (SPEC 12). */
   episodeCache?: CacheStore;
 }
 
 export class BudgetStop extends Error {}
 
+/** Hash of everything that shapes a transcript: agent, scenario, twins, simulators and run settings. */
 export function episodeKey(
-  s: Pick<EpisodeSpec, 'snapshot' | 'world' | 'seed' | 'run_index'> & { scenario: { id: string } },
+  s: Pick<
+    EpisodeSpec,
+    | 'snapshot'
+    | 'version'
+    | 'world'
+    | 'worldOptions'
+    | 'counterpartyModel'
+    | 'max_turns'
+    | 'seed'
+    | 'run_index'
+  > & { scenario: Scenario },
 ): string {
-  return sha256Hex(
-    canonicalYaml({
-      v: 1,
-      snapshot: s.snapshot,
-      world: s.world,
-      scenario: s.scenario.id,
-      seed: s.seed,
-      run: s.run_index,
-    }),
-  );
+  const { twins, sandbox, generated_fallback, host, stateful, generatedModel, app, today, toolSchemas } =
+    s.worldOptions;
+  const inputs = {
+    v: 2,
+    snapshot: s.snapshot,
+    version: s.version ?? null,
+    world: s.world,
+    scenario: hashValue(s.scenario),
+    seed: s.seed,
+    run: s.run_index,
+    max_turns: s.max_turns,
+    counterparty: s.counterpartyModel ?? null,
+    twins,
+    twin_code: host?.hash ?? null,
+    stateful: [...(stateful ?? [])].sort(),
+    sandbox,
+    generated_fallback,
+    generated: generatedModel ? { model: generatedModel, toolSchemas, app } : null,
+    today: (isMadeUp(s.scenario) && today) || null,
+  };
+  return sha256Hex(canonicalYaml(JSON.parse(JSON.stringify(inputs))));
 }
 
 interface CachedTranscript {
@@ -78,8 +103,9 @@ async function playEpisode(
   const key = episodeKey(spec);
   const id = `ep_${key.slice(0, 16)}`;
 
+  const cache = spec.version === null ? undefined : spec.episodeCache;
   let rec: CachedTranscript | null = null;
-  const hit = await spec.episodeCache?.get(key);
+  const hit = await cache?.get(key);
   if (hit) rec = JSON.parse(hit) as CachedTranscript;
 
   if (!rec) {
@@ -88,9 +114,8 @@ async function playEpisode(
       if (e instanceof TimeoutError) return { transcript: [], status: 'timeout', error: e.message };
       return { transcript: [], status: 'error', error: e instanceof Error ? e.message : String(e) };
     });
-    if (rec.status === 'complete' || rec.status === 'unverified') {
-      await spec.episodeCache?.set(key, JSON.stringify(rec));
-    }
+    // An unverified one may be answerable after a fix to the twins or a key: try it again next time.
+    if (rec.status === 'complete') await cache?.set(key, JSON.stringify(rec));
   }
 
   let results: Episode['results'] = [];

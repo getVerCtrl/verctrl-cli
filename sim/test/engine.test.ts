@@ -9,7 +9,14 @@ import {
 import { compileRule } from '@verctrl/rules';
 import { buildScenario } from '@verctrl/world';
 import { describe, expect, it } from 'vitest';
-import { BuiltinAgent, classifyVerifier, type RunPlan, runComparison } from '../src/index.js';
+import {
+  type AgentRuntime,
+  BuiltinAgent,
+  classifyVerifier,
+  HttpAgent,
+  type RunPlan,
+  runComparison,
+} from '../src/index.js';
 
 const tools = [
   { name: 'get_order', input_schema: { type: 'object', properties: { id: { type: 'string' } } } },
@@ -272,5 +279,137 @@ describe('runComparison', () => {
     const p = await plan('careful', 'careful', { priority: (s) => (s.id === 's-t3' ? 10 : 0) });
     const cmp = await runComparison(p);
     expect(cmp.order[0]).toBe('s-t3');
+  });
+});
+
+describe('made-up customers: a repeated failure blocks although every tool answer is generated', () => {
+  const generated = (days: number, llm: LlmClient) => {
+    registerScriptedModel('twin-order', (req) => ({
+      text: JSON.stringify({
+        result: JSON.stringify(req).includes('get_order') ? { delivered_days_ago: days } : { ok: true },
+      }),
+      tool_calls: [],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 1, output_tokens: 1 },
+      model: 'twin-order',
+    }));
+    return {
+      id: 'w-1',
+      options: {
+        twins: {},
+        sandbox: {},
+        generated_fallback: true,
+        llm,
+        generatedModel: { provider: 'fixture' as const, model: 'twin-order' },
+      },
+    };
+  };
+  const run = async (madeUp: boolean, noise: 'full' | 'off') => {
+    const llm = new LlmClient({ cache: memoryCache() });
+    const p = await plan('careful', 'eager', { llm, noise, world: generated(30, llm) });
+    for (const [i, s] of p.scenarios.entries()) {
+      s.initial_state = {};
+      if (madeUp) s.trace_id = `made_up:${i}`;
+    }
+    return runComparison(p);
+  };
+
+  it('blocks when it is on both new runs and on neither old one', async () => {
+    const cmp = await run(true, 'full');
+    expect(cmp.counts).toMatchObject({ worse: 4, low_confidence: 0 });
+    expect(cmp.verdict.blocked).toBe(true);
+  });
+
+  it('does not block recorded chats (D33), nor without the second run of the old version', async () => {
+    for (const cmp of [await run(false, 'full'), await run(true, 'off')]) {
+      expect(cmp.counts).toMatchObject({ worse: 4, low_confidence: 4 });
+      expect(cmp.verdict.blocked).toBe(false);
+    }
+  });
+});
+
+describe('episode cache', () => {
+  /** An agent whose answers come from its own code, which the snapshot cannot see. */
+  const coded = (say: string, calls: { n: number }): AgentRuntime => ({
+    kind: 'http',
+    newEpisode: () => ({
+      turn: async () => {
+        calls.n++;
+        return { turns: [{ role: 'assistant', content: say }] };
+      },
+    }),
+    stop: async () => undefined,
+  });
+  const text = 'Never promise a delivery date';
+  const setup = async () => {
+    const c = await compileRule(text, { tools: [] });
+    const rule = Rule.parse({ id: 'dates', text, kind: c.kind, class: c.class, compiled: c.compiled });
+    return { ...(await plan('careful', 'careful', { episodeCache: memoryCache() })), rules: [rule] };
+  };
+
+  it('a change only in the source of an http agent is seen', async () => {
+    const calls = { n: 0 };
+    const p = await setup();
+    const baseline = { id: 'sha256:same', version: 'tree-1', agent: coded('It takes a few days.', calls) };
+    const candidate = { id: 'sha256:same', version: null, agent: coded('It will arrive tomorrow.', calls) };
+    const cmp = await runComparison({ ...p, baseline, candidate });
+    expect(cmp.counts.worse).toBe(4);
+    expect(cmp.verdict.blocked).toBe(true);
+    const before = calls.n;
+    await runComparison({ ...p, baseline, candidate });
+    // The baseline is cached; the candidate is asked again.
+    expect(calls.n - before).toBe(8);
+  });
+
+  it('a change to the run settings or the scenario starts fresh, the same ones do not', async () => {
+    const calls = { n: 0 };
+    const p = await setup();
+    const side = { id: 'sha256:same', agent: coded('It takes a few days.', calls) };
+    const fresh = async (extra: Partial<RunPlan>) => {
+      const before = calls.n;
+      await runComparison({ ...p, baseline: side, candidate: side, ...extra });
+      return calls.n - before;
+    };
+    expect(await fresh({})).toBeGreaterThan(0);
+    expect(await fresh({})).toBe(0);
+    const o = p.world.options;
+    for (const extra of [
+      { max_turns: 2 },
+      { world: { id: 'w-1', options: { ...o, twins: { get_order: 'custom' as const } } } },
+      { world: { id: 'w-1', options: { ...o, sandbox: { get_order: 'http://x.test' } } } },
+      { world: { id: 'w-1', options: { ...o, generated_fallback: true } } },
+      { counterpartyModel: { provider: 'fixture' as const, model: 'careful' } },
+      { scenarios: p.scenarios.map((s) => ({ ...s, goal: 'another goal' })) },
+    ])
+      expect(await fresh(extra), JSON.stringify(Object.keys(extra))).toBeGreaterThan(0);
+  });
+
+  it('an unverified episode is tried again', async () => {
+    const p = await plan('careful', 'eager', { episodeCache: memoryCache() });
+    const answers = p.scenarios.map((s) => s.initial_state.start_return);
+    for (const s of p.scenarios) delete s.initial_state.start_return;
+    const sets: string[] = [];
+    const store = memoryCache();
+    await runComparison({
+      ...p,
+      episodeCache: { get: store.get, set: async (k, v) => void sets.push(v) || store.set(k, v) },
+    });
+    expect(answers).toHaveLength(4);
+    expect(sets.every((v) => JSON.parse(v).status === 'complete')).toBe(true);
+  });
+});
+
+describe('http agent', () => {
+  it('leaves nothing open when its server exits at once', async () => {
+    const agent = new HttpAgent({
+      start: 'exit 3',
+      turn_url: 'http://127.0.0.1:$PORT/turn',
+      tools: 'proxy',
+      cwd: process.cwd(),
+      port: 18999,
+      tool_defs: [],
+    });
+    await expect(agent.start()).rejects.toThrow(/exited \(3\)/);
+    expect((agent as unknown as { toolServer: unknown }).toolServer).toBeNull();
   });
 });

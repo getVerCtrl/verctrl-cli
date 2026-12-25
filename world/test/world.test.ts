@@ -1,3 +1,8 @@
+import type { ChildProcess } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Scenario, Trace } from '@verctrl/core';
 import { LlmClient, registerScriptedModel } from '@verctrl/llm';
@@ -13,6 +18,7 @@ import {
   normaliseArgs,
   sampleScenarios,
   TwinHost,
+  withNetworkPolicy,
 } from '../src/index.js';
 
 const trace: Trace = {
@@ -237,6 +243,50 @@ describe('twins', () => {
   });
 });
 
+describe('loading twins', () => {
+  const dir = () => realpathSync(mkdtempSync(join(tmpdir(), 'verctrl-twin-test-')));
+
+  it('a broken twin is an error, and its process is stopped', async () => {
+    // The twin host this test starts, not processes earlier tests may still be ending.
+    const hosts: ChildProcess[] = [];
+    const seen = (m: unknown) => {
+      const child = (m as { process: ChildProcess }).process;
+      // Announced before it is spawned: its arguments are known a moment later.
+      setImmediate(() => child.spawnargs?.some((a) => a.endsWith('host.mjs')) && hosts.push(child));
+    };
+    subscribe('child_process', seen);
+    await expect(TwinHost.start([{ tool: 'x', code: 'export default { name: "x" }' }])).rejects.toThrow(
+      /must export default/,
+    );
+    unsubscribe('child_process', seen);
+    expect(hosts).toHaveLength(1);
+    await expect.poll(() => hosts[0]?.signalCode ?? hosts[0]?.exitCode, { timeout: 4000 }).not.toBeNull();
+  });
+
+  it('a twin cannot bundle a file from outside its project; its own files are fine', async () => {
+    const secret = join(dir(), 'secret.json');
+    writeFileSync(secret, '{"key":"s3cret"}');
+    const code = (from: string) =>
+      `import d from ${JSON.stringify(from)}; export default { name: 'x', seed: () => d, call: (a, s) => ({ result: s, state: s }) };`;
+    await expect(TwinHost.start([{ tool: 'x', code: code(secret) }])).rejects.toThrow(/outside the project/);
+
+    const project = dir();
+    mkdirSync(join(project, '.verctrl', 'twins'), { recursive: true });
+    writeFileSync(join(project, 'data.json'), '{"n":1}');
+    const file = join(project, '.verctrl', 'twins', 'x.js');
+    writeFileSync(file, code(secret));
+    await expect(TwinHost.start([{ tool: 'x', file }])).rejects.toThrow(/outside the project/);
+    writeFileSync(file, code('../../data.json'));
+    const host = await TwinHost.start([{ tool: 'x', file }]);
+    expect(await host.seed('x', {})).toEqual({ n: 1 });
+    // The hash follows what the twin imports, so cached episodes do too.
+    writeFileSync(join(project, 'data.json'), '{"n":2}');
+    const next = await TwinHost.start([{ tool: 'x', file }]);
+    expect(next.hash).not.toBe(host.hash);
+    await Promise.all([host.stop(), next.stop()]);
+  });
+});
+
 describe('counterparty', () => {
   it('uses the recorded next message while the agent stays equivalent, then simulates', async () => {
     registerScriptedModel('cp-sim', (req) => {
@@ -274,6 +324,33 @@ describe('network policy', () => {
       await expect(fetch('https://example.com/x')).rejects.toBeInstanceOf(NetworkDeniedError);
     } finally {
       restore();
+    }
+  });
+
+  it('holds for one piece of work: runs side by side keep their own, and nothing is left behind', async () => {
+    const seen: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: string) => void seen.push(u)) as unknown as typeof fetch;
+    try {
+      const go = (host: string, other: string) =>
+        withNetworkPolicy({ hosts: [host] }, async () => {
+          await fetch(`https://${host}/`);
+          await expect(fetch(`https://${other}/`)).rejects.toBeInstanceOf(NetworkDeniedError);
+        });
+      await Promise.all([
+        go('a.example', 'b.example'),
+        go('b.example', 'a.example'),
+        fetch('https://c.example/'),
+      ]);
+      await fetch('https://a.example/after');
+      expect(seen.sort()).toEqual([
+        'https://a.example/',
+        'https://a.example/after',
+        'https://b.example/',
+        'https://c.example/',
+      ]);
+    } finally {
+      globalThis.fetch = real;
     }
   });
 });

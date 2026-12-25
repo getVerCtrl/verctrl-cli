@@ -41,6 +41,12 @@ export async function git(cwd: string, args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+/** The exact bytes git prints: a file's content must not be decoded or trimmed. */
+export async function gitBytes(cwd: string, args: string[]): Promise<Buffer> {
+  const { stdout } = await run('git', args, { cwd, maxBuffer: 256 * 1024 * 1024, encoding: 'buffer' });
+  return stdout;
+}
+
 export async function loadConfig(repo: Repo): Promise<Config> {
   const p = repo.path('.verctrl', 'config.yaml');
   if (!existsSync(p)) throw new UsageError('no .verctrl/config.yaml here. Run `verctrl init` first.');

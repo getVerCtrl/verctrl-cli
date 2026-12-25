@@ -1,28 +1,34 @@
 import { existsSync } from 'node:fs';
 import { glob, readFile, stat } from 'node:fs/promises';
 import { basename, extname, matchesGlob } from 'node:path';
-import { AgentLock, type Config, hashText, hashValue, type RulesFile, sha256Hex } from '@verctrl/core';
+import { AgentLock, Config, hashText, hashValue, type RulesFile, sha256Hex } from '@verctrl/core';
 import type { ToolDef } from '@verctrl/llm';
 import { parse } from 'yaml';
-import { git, type Repo, readJsonl, UsageError, writeFileEnsured, writeJsonl } from './repo.js';
+import { git, gitBytes, type Repo, readJsonl, UsageError, writeFileEnsured, writeJsonl } from './repo.js';
 import { type Literal, readSourceValue, splitRef } from './source-values.js';
 
 /** Where a snapshot's files come from: the working tree, a git ref, or a stored blob manifest. */
 export interface SnapshotSource {
   label: string;
+  /** Set when the files come from git: the full commit id. */
+  commit?: string;
+  /** Set for a stored snapshot: the files it holds. */
+  files?: string[];
   read(path: string): Promise<string | null>;
+  bytes(path: string): Promise<Buffer | null>;
   list(pattern: string): Promise<string[]>;
+}
+
+async function asText(this: SnapshotSource, p: string): Promise<string | null> {
+  return (await this.bytes(p))?.toString('utf8') ?? null;
 }
 
 export function workingTree(repo: Repo): SnapshotSource {
   return {
     label: 'working tree',
-    async read(p) {
-      try {
-        return await readFile(repo.path(p), 'utf8');
-      } catch {
-        return null;
-      }
+    read: asText,
+    async bytes(p) {
+      return readFile(repo.path(p)).catch(() => null);
     },
     async list(pattern) {
       if (!/[*?[{]/.test(pattern)) {
@@ -47,11 +53,15 @@ export async function gitRef(repo: Repo, ref: string): Promise<SnapshotSource> {
   const commit = await git(repo.root, ['rev-parse', '--verify', `${ref}^{commit}`]).catch(() => {
     throw new UsageError(`unknown git ref or snapshot: ${ref}`);
   });
-  const files = (await git(repo.root, ['ls-tree', '-r', '--name-only', commit])).split('\n').filter(Boolean);
+  // Both commands run in the project folder, which may be a subfolder of the git repository: paths are relative to it.
+  const tree = (await gitBytes(repo.root, ['ls-tree', '-r', '-z', commit])).toString('utf8').split('\0');
+  const files = tree.filter((l) => l.includes(' blob ')).map((l) => l.slice(l.indexOf('\t') + 1));
   return {
     label: `git ${ref} (${commit.slice(0, 7)})`,
-    async read(p) {
-      return git(repo.root, ['show', `${commit}:${p}`]).catch(() => null);
+    commit,
+    read: asText,
+    async bytes(p) {
+      return files.includes(p) ? gitBytes(repo.root, ['show', `${commit}:./${p}`]) : null;
     },
     async list(pattern) {
       const dir = pattern.replace(/\/+$/, '');
@@ -63,8 +73,11 @@ export async function gitRef(repo: Repo, ref: string): Promise<SnapshotSource> {
 export function blobSource(repo: Repo, manifest: SnapshotManifest): SnapshotSource {
   return {
     label: `snapshot ${manifest.hash.slice(7, 12)}`,
-    async read(p) {
-      const h = manifest.files[p];
+    // `path#name` entries are values read from a source file; the file itself is stored too.
+    files: Object.keys(manifest.files).filter((f) => !f.includes('#')),
+    read: asText,
+    async bytes(p) {
+      const h = manifest.files[p] ?? manifest.setup?.[p];
       return h ? readBlob(repo, h) : null;
     },
     async list(pattern) {
@@ -125,6 +138,8 @@ export interface BuiltSnapshot {
   hash: string;
   /** Every file the lock was built from, by repo-relative path. */
   files: Record<string, string>;
+  /** The same files as they are on disk; `files` holds them as text. */
+  bytes: Record<string, Buffer>;
   tools: ToolDef[];
   system: string;
   knowledge: string;
@@ -157,14 +172,17 @@ export async function buildSnapshot(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<BuiltSnapshot> {
   const files: Record<string, string> = {};
+  const bytes: Record<string, Buffer> = {};
   const warnings: string[] = [];
   const c = config.components;
   const take = async (pattern: string) => {
     const paths = await src.list(pattern);
     if (!paths.length) warnings.push(`no files match ${pattern}`);
     for (const p of paths) {
-      const t = await src.read(p);
-      if (t !== null) files[p] = t;
+      const b = await src.bytes(p);
+      if (b === null) throw new UsageError(`cannot read ${p} from the ${src.label}`);
+      bytes[p] = b;
+      files[p] = b.toString('utf8');
     }
     return paths;
   };
@@ -172,11 +190,13 @@ export async function buildSnapshot(
   // `path#name`: a value written in the agent's own code (a prompt string, a tool list), read statically.
   const fromSource = async (ref: string): Promise<{ path: string; value: Literal } | null> => {
     const [path, name] = splitRef(ref);
-    const text = await src.read(path);
-    if (text === null) {
+    const b = await src.bytes(path);
+    if (b === null) {
       warnings.push(`${path} not found`);
       return null;
     }
+    const text = b.toString('utf8');
+    bytes[path] = b;
     files[path] = text;
     const value = readSourceValue(text, name as string);
     if (value === undefined) {
@@ -297,6 +317,7 @@ export async function buildSnapshot(
     lock,
     hash: hashValue(lock),
     files,
+    bytes,
     tools: tools.map(({ version: _v, ...t }) => t),
     system: [system, ...contextPaths.map((p) => files[p] ?? '')].filter(Boolean).join('\n\n'),
     knowledge: knowledgeText,
@@ -310,6 +331,8 @@ export interface SnapshotManifest {
   hash: string;
   lock: AgentLock;
   files: Record<string, string>;
+  /** The config and rules it was made with (not part of its hash), so checkout restores them too. */
+  setup?: Record<string, string>;
 }
 export interface SnapshotEntry {
   hash: string;
@@ -324,19 +347,37 @@ const blobPath = (repo: Repo, hash: string) => {
   return repo.path('.verctrl', 'blobs', hex.slice(0, 2), hex);
 };
 
-export async function writeBlob(repo: Repo, content: string): Promise<string> {
+export const SETUP_FILES = ['.verctrl/config.yaml', '.verctrl/rules.yaml'];
+
+/** The component files a config names, as they are in `src`. `path#name` stands for the whole source file. */
+export async function componentFiles(src: SnapshotSource, config: Config): Promise<string[]> {
+  const c = config.components;
+  const patterns = [...c.prompt, ...c.tools].map((r) => splitRef(r)[0]);
+  const all = [...patterns, ...c.context, ...c.knowledge.map((k) => k.path)];
+  return [...new Set((await Promise.all(all.map((p) => src.list(p)))).flat())].sort();
+}
+
+/** The config stored with a snapshot or commit, when it has a valid one. */
+export async function configAt(src: SnapshotSource, fallback: Config): Promise<Config> {
+  const raw = await src.read('.verctrl/config.yaml');
+  if (!raw) return fallback;
+  const r = Config.safeParse(parse(raw));
+  return r.success ? r.data : fallback;
+}
+
+export async function hasBlob(repo: Repo, content: Buffer): Promise<boolean> {
+  return existsSync(blobPath(repo, sha256Hex(content)));
+}
+
+export async function writeBlob(repo: Repo, content: string | Buffer): Promise<string> {
   const hash = `sha256:${sha256Hex(content)}`;
   const p = blobPath(repo, hash);
   if (!existsSync(p)) await writeFileEnsured(p, content);
   return hash;
 }
 
-export async function readBlob(repo: Repo, hash: string): Promise<string | null> {
-  try {
-    return await readFile(blobPath(repo, hash), 'utf8');
-  } catch {
-    return null;
-  }
+export async function readBlob(repo: Repo, hash: string): Promise<Buffer | null> {
+  return readFile(blobPath(repo, hash)).catch(() => null);
 }
 
 const indexPath = (repo: Repo) => repo.path('.verctrl', 'blobs', 'snapshots.jsonl');
@@ -352,8 +393,14 @@ export async function storeSnapshot(
   gitCommit?: string,
 ): Promise<SnapshotEntry> {
   const files: Record<string, string> = {};
-  for (const [p, content] of Object.entries(built.files)) files[p] = await writeBlob(repo, content);
-  const manifest: SnapshotManifest = { hash: built.hash, lock: built.lock, files };
+  for (const [p, content] of Object.entries({ ...built.files, ...built.bytes }))
+    files[p] = await writeBlob(repo, content);
+  const setup: Record<string, string> = {};
+  for (const p of SETUP_FILES) {
+    const b = await workingTree(repo).bytes(p);
+    if (b) setup[p] = await writeBlob(repo, b);
+  }
+  const manifest: SnapshotManifest = { hash: built.hash, lock: built.lock, files, setup };
   await writeFileEnsured(blobPath(repo, `${built.hash}.manifest`), JSON.stringify(manifest));
   const index = await snapshotIndex(repo);
   const parent = index.at(-1)?.hash ?? null;

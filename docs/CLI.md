@@ -4,7 +4,7 @@
 `-C <dir>`. Colour: blue for better, orange for worse.
 
 **Exit codes:** `0` pass, `1` blocked or regression, `2` usage error, `3` infrastructure error (budget
-reached and results partial, too many errored scenarios, a provider down).
+reached and results partial, too many scenarios errored or unverified, a provider down).
 
 Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCTRL_TOKEN` is set with
 `--ci --push`. No telemetry.
@@ -14,19 +14,19 @@ Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCT
 | Command | What it does |
 |---|---|
 | `init [--force] [--name]` | Detects prompts (`*.prompt.md`, `prompts/`, `system.md`), tool schemas (Anthropic or OpenAI JSON under `tools/`), MCP configs, the model provider, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Succeeds on any repo. |
-| `commit [-m msg]` | Re-reads the components, writes `agent.lock` and stores every file in the local blob store. With `-m` inside git, also makes a git commit of the lockfiles, config and component files. |
+| `commit [-m msg]` | Re-reads the components, writes `agent.lock` and stores every file in the local blob store. With `-m` inside git, also makes a git commit of the lockfiles, config and component files, and of nothing else you have staged. |
 | `status` | What changed since the last snapshot, in plain words. |
 | `branch <name>` | `git checkout -b <name>`. |
 | `diff <a>...<b>` / `diff <a> [b]` | Structural diff of two snapshots (git refs or snapshot hashes, 5+ characters), the change types, and the world diff when both have a `world.lock`. `b` defaults to the working tree. |
 | `explain <ref>` | Plain-English description of a snapshot, or of the world (`explain w-3`). |
-| `checkout <ref>` | Restores a snapshot's files and `agent.lock`. |
-| `rollback` | Checks out the snapshot before the current one. |
-| `traces import <path> [--format otel\|langfuse\|langsmith\|chat]` | Imports a file or directory. Redaction runs before anything is stored; the token map stays in `.verctrl/scenarios/tokens.jsonl` on your machine. |
+| `checkout <ref> [--force]` | Restores a snapshot's files, config, rules and `agent.lock`, and removes component files the snapshot does not have. Refuses when a file it would change is in no snapshot or commit; `--force` overwrites it. |
+| `rollback [--force]` | Checks out the snapshot before the current one. |
+| `traces import <path> [--format otel\|langfuse\|langsmith\|chat]` | Imports a file or directory. Redaction runs before anything is stored; the token map stays in `.verctrl/scenarios/tokens.jsonl` on your machine. A chat id that holds a phone number or email becomes a salted hash. Exits 2 when nothing could be imported. |
 | `world build` | Builds scenarios from the imported traces (plus incidents) and writes `world.lock`. |
 | `world build --made-up <n> [--about "<text>"] [--budget <usd>]` | For an agent with no traces yet: writes `n` made-up customers from your rules, most of them written to test one rule each. Uses your model key. |
 | `world status` | Scenario counts by intent and language, twin kinds, calibration. |
 | `rules list` | Lists rules with kind, severity and class. |
-| `rules add "<text>"` | Compiles a plain-English rule: a deterministic template when one fits, otherwise a judge with generated examples (`--confirm` to confirm them). `--library <domain>` (`support`, `commerce`, `booking`, `leads`, `writing`, `documents`, `health`, `education`, `travel`, `internal` or `all`) adds starter rules. |
+| `rules add "<text>"` | Compiles a plain-English rule: a deterministic template when one fits, otherwise a judge with generated examples (`--confirm` to confirm them). Several quoted sentences add several rules. `--library <domain>` (`support`, `commerce`, `booking`, `leads`, `writing`, `documents`, `health`, `education`, `travel`, `internal` or `all`) adds starter rules. |
 | `rules test <id> [-n 50]` | Scores one rule over real recorded conversations, so you can read its failures (real problems or false positives) before relying on it. |
 | `eval` | Rehearses the working tree against the baseline in the pinned world. See below. |
 | `show [run] [--worse]` | A run's report; `--worse` prints every worse episode before and after. |
@@ -46,20 +46,27 @@ verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sam
              [--concurrency N] [--dry-run] [--ci] [--push]
 ```
 
-- **Baseline:** the `agent.lock` at the merge base with the default branch. Outside git, the last
-  snapshot. **Candidate:** the working tree.
+- **Baseline:** the `agent.lock` at the merge base with the target branch: the one your CI names
+  (`GITHUB_BASE_REF`, `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `VERCTRL_DEFAULT_BRANCH`, `CI_DEFAULT_BRANCH`),
+  else `origin/HEAD`, `main` or `master`. When none is found, or the clone is too shallow, it exits 2 and
+  asks for `--baseline`. Outside git, the last snapshot. **Candidate:** the working tree.
 - **Runs:** baseline twice (B1, B2), candidate once (C1), and the candidate again (C2) when C1 differs
-  from the baseline on any rule. Baseline episodes are cached by snapshot, world, scenario, seed and run,
-  so they are paid for once. Every model call is cached by content hash: rerunning unchanged inputs
-  costs nothing.
+  from the baseline on any rule. Baseline episodes are cached by everything that shapes them (snapshot,
+  scenario, twins, simulator models, run settings, seed and run), so they are paid for once; with the `http`
+  runtime the new version is never cached, because its code is not in `agent.lock`. Every model call is cached by content hash: rerunning
+  unchanged inputs costs nothing.
 - **Noise:** `full` runs B2 everywhere; `sample` on 20 percent of scenarios (at least 50); `off` says so
   in the report. A rule whose baseline disagrees with itself on more than `noise_max` (10 percent) of
   scenarios is marked unreliable and cannot block.
 - **Low confidence:** a failure whose path used a generated tool result, or a judge verdict under 0.5
-  confidence, is shown and never blocks on its own.
-- **Budget:** stops cleanly at `budget_usd` and reports partial results, exit 3.
-- **Errors:** if more than 5 percent of scenarios error (a provider down, missing credentials), exit 3:
-  such a run never passes the gate.
+  confidence, is shown and never blocks on its own. With made-up customers every tool result is
+  generated and both versions get the same ones, so there a failure on both runs of the new version and
+  neither run of the old one does block.
+- **Budget:** stops cleanly at `budget_usd` and reports partial results, exit 3. A model without a known
+  price cannot be counted: the run warns and the report says so. With `--ci --budget <usd>` it exits 2 until
+  `VERCTRL_PRICES` has its price.
+- **Errors:** if more than 5 percent of scenarios error (a provider down, missing credentials) or are
+  unverified (a tool call nothing could answer), exit 3: such a run never passes the gate.
 - **Missing judge or simulator credentials:** the run continues without them and the report lists the
   limitation (judge rules not applicable; conversations end where the agent leaves the recorded path).
 - **Network:** default-deny for the whole run except the model providers, declared sandbox URLs and,
@@ -75,7 +82,8 @@ verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sam
 tools and model. The model comes from `components.model` (`name`, or `name_env`).
 
 `http`: verCtrl starts your agent server (`runtime.start`, with `$PORT` set) and POSTs each turn to
-`runtime.turn_url`. The baseline runs from a `git worktree` of the baseline ref on a second port.
+`runtime.turn_url`. The baseline runs from a `git worktree` of the baseline ref on a second port, so the
+baseline must be a git ref, not a stored snapshot.
 
 ```json
 POST turn_url
@@ -137,7 +145,8 @@ export default {
 ```
 
 They run in a separate Node process with the permission model on: no network, no filesystem, no child
-processes. State must be JSON-serialisable.
+processes. State must be JSON-serialisable. A twin may import files of its own project and installed
+packages, nothing else on the machine.
 
 ## Models
 

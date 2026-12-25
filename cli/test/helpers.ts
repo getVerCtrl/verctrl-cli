@@ -11,7 +11,8 @@ export function cli(cwd: string, args: string[], env: Record<string, string> = {
   const r = spawnSync(process.execPath, [BIN, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, NO_COLOR: '1', ...env },
+    // Without the branch names of the CI job these tests run in.
+    env: { ...process.env, GITHUB_BASE_REF: '', CI_DEFAULT_BRANCH: '', NO_COLOR: '1', ...env },
     maxBuffer: 256 * 1024 * 1024,
   });
   let json: unknown = null;
@@ -31,9 +32,15 @@ export function copyToTemp(src: string, filter?: (p: string) => boolean): string
   return dir;
 }
 
-export function gitInit(dir: string) {
+export function sh(dir: string, ...args: string[]): string {
+  const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+export function gitInit(dir: string, branch = 'main') {
   for (const args of [
-    ['init', '-q', '-b', 'main'],
+    ['init', '-q', '-b', branch],
     ['config', 'user.email', 'test@example.com'],
     ['config', 'user.name', 'test'],
     ['add', '-A'],
