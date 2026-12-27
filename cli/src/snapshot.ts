@@ -1,10 +1,20 @@
 import { existsSync } from 'node:fs';
 import { glob, readFile, stat } from 'node:fs/promises';
 import { basename, extname, matchesGlob } from 'node:path';
-import { AgentLock, Config, hashText, hashValue, type RulesFile, sha256Hex } from '@verctrl/core';
+import {
+  AgentLock,
+  Config,
+  hashText,
+  hashValue,
+  type Provider,
+  type RulesFile,
+  sha256Hex,
+} from '@verctrl/core';
 import type { ToolDef } from '@verctrl/llm';
 import { parse } from 'yaml';
+import { type FoundModel, modelFromEnv, modelsInSource, providerFor, spelled } from './models.js';
 import { git, gitBytes, type Repo, readJsonl, UsageError, writeFileEnsured, writeJsonl } from './repo.js';
+import { appCode, modelFiles } from './scan.js';
 import { type Literal, readSourceValue, splitRef } from './source-values.js';
 
 /** Where a snapshot's files come from: the working tree, a git ref, or a stored blob manifest. */
@@ -42,7 +52,8 @@ export function workingTree(repo: Repo): SnapshotSource {
         cwd: repo.root,
         exclude: (n) => n === 'node_modules' || n === '.git',
       })) {
-        if ((await stat(repo.path(f))).isFile()) out.push(f.split('\\').join('/'));
+        // A link to nowhere is no file.
+        if ((await stat(repo.path(f)).catch(() => null))?.isFile()) out.push(f.split('\\').join('/'));
       }
       return out.sort();
     },
@@ -144,6 +155,179 @@ export interface BuiltSnapshot {
   system: string;
   knowledge: string;
   warnings: string[];
+  /** The environment variable the app takes its model from, when it does. */
+  modelEnv?: string;
+  /** What that variable must hold for this model: some code writes the provider in front of the name. */
+  modelValue?: string;
+  /** Where the main model is now among those its file names, when the config says another place. */
+  modelNth?: number;
+  /** The endpoint of its model, for an OpenAI-compatible one. */
+  baseUrl?: string;
+}
+
+export interface BuildOptions {
+  env?: NodeJS.ProcessEnv;
+  /**
+   * Which one says the model when it comes from the environment. `env`: what is set now (your working copy).
+   * `lock`: what agent.lock recorded (an old version, or CI), then the default in its code: today's environment says
+   * nothing about it, and is read only when neither names a model.
+   */
+  prefer?: 'env' | 'lock';
+  /** Try this model in place of the app's own. */
+  model?: { provider: Provider; name: string };
+}
+
+interface AgentModel {
+  provider: Provider;
+  name?: string;
+  env?: string;
+  base_url?: string;
+  prefixes?: FoundModel['prefixes'];
+  nth?: number;
+}
+
+const distinct = (found: FoundModel[]) => [...new Set(found.map((m) => m.name))];
+
+/**
+ * Which of the models a file names is the main one. The config says its position, which moves when a model is added or
+ * removed above it: the last snapshot says what was there. Null when that cannot be told.
+ */
+function mainModel(
+  found: FoundModel[],
+  nth: number,
+  before: string[] | undefined,
+  main?: string,
+): number | null {
+  if (!found.length) return null;
+  const now = distinct(found);
+  const there = found[nth - 1] ? nth - 1 : null;
+  if (!before || now.join('\n') === before.join('\n')) return there;
+  if (main && before.includes(main) && now.includes(main))
+    return there !== null && found[there]?.name === main ? there : found.findIndex((m) => m.name === main);
+  if (now.length === before.length && there !== null) return there;
+  return found.length === 1 ? 0 : null;
+}
+
+/** The app's main model: pinned in the config, set in the environment, or written in the code. */
+async function agentModel(
+  src: SnapshotSource,
+  config: Config,
+  lock: AgentLock | null,
+  opts: BuildOptions,
+  warnings: string[],
+): Promise<AgentModel> {
+  const ref = config.components.model;
+  const env = opts.env ?? process.env;
+  // A custom endpoint may serve any name, so its provider stays.
+  const as = (name: string, from: Provider = ref.provider) => (ref.base_url ? from : providerFor(name, from));
+  const url = ref.base_url ? { base_url: ref.base_url } : {};
+  if (ref.name) return { provider: as(ref.name), name: ref.name, ...url };
+
+  const recorded = lock && !lock.model.name.startsWith('$') ? lock.model : null;
+  const choose = (
+    variable: string | undefined,
+    literal: AgentModel | null,
+    lockIsCurrent: boolean,
+    found?: FoundModel,
+  ): AgentModel | null => {
+    const set = variable ? env[variable] : undefined;
+    const e = set ? modelFromEnv(set, found) : null;
+    const fromEnv = e
+      ? { provider: e.provider ?? as(e.name, literal?.provider), name: e.name, prefixes: e.prefixes }
+      : null;
+    const fromLock =
+      recorded && lockIsCurrent
+        ? { provider: as(recorded.name, literal?.provider), name: recorded.name, prefixes: e?.prefixes }
+        : null;
+    const order = opts.prefer === 'lock' ? [fromLock, literal, fromEnv] : [fromEnv, literal, fromLock];
+    return order.find((m) => m) ?? null;
+  };
+
+  if (ref.from) {
+    const text = await src.read(ref.from);
+    const found = text === null ? [] : modelsInSource(text, ref.from);
+    const file = lock?.code?.find((f) => f.path === ref.from);
+    const at = mainModel(found, ref.nth ?? 1, file?.models, recorded?.name);
+    const main = at === null ? undefined : found[at];
+    if (main && at !== null) {
+      const literal: AgentModel = {
+        provider: ref.base_url ? ref.provider : main.provider,
+        name: main.name,
+        ...(main.base_url ? { base_url: main.base_url } : url),
+        ...(main.prefixes ? { prefixes: main.prefixes } : {}),
+        nth: at + 1,
+      };
+      const variable = ref.name_env ?? main.env;
+      if (!variable) return literal;
+      // The lock still speaks for the file when the models in it are the same ones.
+      const current =
+        !!file &&
+        (file.hash === hashText(text ?? '') || file.models.join('\n') === distinct(found).join('\n'));
+      if (opts.prefer === 'lock' && recorded && !current)
+        warnings.push(
+          `agent.lock is older than ${ref.from} in the ${src.label}: its model was taken from the code (${main.name}), not from $${variable}. Commit with verctrl commit, so the one in use is recorded`,
+        );
+      const m = choose(variable, literal, current, main) as AgentModel;
+      return {
+        ...m,
+        env: variable,
+        nth: at + 1,
+        prefixes: main.prefixes ?? m.prefixes,
+        ...(literal.base_url ? { base_url: literal.base_url } : {}),
+      };
+    }
+    // Never a guess, and never the recorded one: a switch would look like no change.
+    if (!ref.name_env) {
+      warnings.push(
+        found.length
+          ? `${ref.from} now names ${distinct(found).join(', ')}, and it is not clear which one answers your users: set components.model.nth in .verctrl/config.yaml (1 for the first)`
+          : `no model name found in ${ref.from}: point components.model.from in .verctrl/config.yaml at the file that names it now, or set components.model.name`,
+      );
+      return { provider: ref.provider, ...url };
+    }
+  }
+  const m = choose(ref.name_env, null, true);
+  return {
+    provider: m?.provider ?? ref.provider,
+    ...(m ? { name: m.name } : {}),
+    ...(m?.prefixes ? { prefixes: m.prefixes } : {}),
+    ...(ref.name_env ? { env: ref.name_env } : {}),
+    ...url,
+  };
+}
+
+/**
+ * The config with the source files that choose a model as they are now: new ones added, deleted ones taken out. `!path`
+ * in components.code leaves a file out. Projects that do not track code are left alone.
+ */
+export async function withCode(repo: Repo, config: Config): Promise<Config> {
+  const { model, code } = config.components;
+  if (!model.from && !code?.length) return config;
+  const src = workingTree(repo);
+  const listed = code ?? [];
+  const kept = listed.filter((p) => /[*?[{!]/.test(p) || existsSync(repo.path(p)));
+  const covers = (p: string) =>
+    [...kept, model.from ?? ''].some((k) => {
+      const pattern = k.replace(/^!/, '');
+      return pattern === p || matchesGlob(p, pattern) || p.startsWith(`${pattern.replace(/\/+$/, '')}/`);
+    });
+  const fresh = modelFiles(await appCode(src, await src.list('**/*')))
+    .map((f) => f.path)
+    .filter((p) => !covers(p))
+    .slice(0, 40);
+  if (!fresh.length && kept.length === listed.length) return config;
+  return { ...config, components: { ...config.components, code: [...kept, ...fresh] } };
+}
+
+/** The source files in components.code, without those left out with `!`. */
+async function codeFiles(src: SnapshotSource, config: Config): Promise<string[]> {
+  const { model, code = [] } = config.components;
+  const not = new Set(
+    (await Promise.all(code.filter((p) => p.startsWith('!')).map((p) => src.list(p.slice(1))))).flat(),
+  );
+  const yes = code.filter((p) => !p.startsWith('!'));
+  const all = (await Promise.all(yes.map((p) => src.list(p)))).flat().filter((p) => !not.has(p));
+  return [...new Set([...(model.from ? await src.list(model.from) : []), ...all])].sort();
 }
 
 function countDocuments(path: string, content: string): number {
@@ -169,7 +353,7 @@ export async function buildSnapshot(
   config: Config,
   rules: RulesFile,
   previous: AgentLock | null,
-  env: NodeJS.ProcessEnv = process.env,
+  opts: BuildOptions = {},
 ): Promise<BuiltSnapshot> {
   const files: Record<string, string> = {};
   const bytes: Record<string, Buffer> = {};
@@ -264,13 +448,38 @@ export async function buildSnapshot(
     else warnings.push(`dependency lockfile ${c.deps} not found`);
   }
 
-  const modelName = c.model.name ?? (c.model.name_env ? env[c.model.name_env] : undefined);
-  if (!modelName)
+  const codePaths: string[] = [];
+  for (const p of await codeFiles(src, config)) codePaths.push(...(await take(p)));
+
+  const own = await agentModel(src, config, previous, opts, warnings);
+  if (!own.name && c.model.from && !c.model.name_env) {
+    const others = codePaths.filter((p) => p !== c.model.from && modelsInSource(files[p] ?? '', p).length);
+    if (others.length) warnings.push(`files that name a model now: ${[...new Set(others)].join(', ')}`);
+  }
+  const model: AgentModel = opts.model
+    ? {
+        ...opts.model,
+        ...(own.env ? { env: own.env } : {}),
+        ...(own.prefixes ? { prefixes: own.prefixes } : {}),
+        ...(own.nth ? { nth: own.nth } : {}),
+        // Another company's model is not at the app's own endpoint.
+        ...(own.base_url && opts.model.provider === own.provider ? { base_url: own.base_url } : {}),
+      }
+    : own;
+  if (!model.name && !(c.model.from && !c.model.name_env))
     warnings.push(
-      `model name is not set: ${c.model.name_env ? `export ${c.model.name_env}` : 'set components.model.name'}`,
+      `model name is not set: ${c.model.name_env ? `export ${c.model.name_env}, or add it to .env` : 'set components.model.name'}`,
     );
-  const name = modelName ?? `$${c.model.name_env ?? 'MODEL'}`;
-  const sameModel = previous && previous.model.provider === c.model.provider && previous.model.name === name;
+  // Whatever the code or the config says, a key is not a model.
+  const held = Object.entries(opts.env ?? process.env).find(
+    ([k, v]) => v && v === model.name && /KEY|TOKEN|SECRET|PASSWORD/.test(k),
+  );
+  if (held)
+    throw new UsageError(
+      `the model name is the value of ${held[0]}, a secret: nothing was written. Fix components.model in .verctrl/config.yaml`,
+    );
+  const name = model.name ?? `$${c.model.name_env ?? 'MODEL'}`;
+  const sameModel = previous && previous.model.provider === model.provider && previous.model.name === name;
 
   const promptHash = promptPaths.length ? hashText(system) : null;
   let version = previous?.prompt.version ?? 'v1';
@@ -283,7 +492,7 @@ export async function buildSnapshot(
     version: 1,
     agent: config.agent,
     model: {
-      provider: c.model.provider,
+      provider: model.provider,
       name,
       pinned_at: sameModel ? previous.model.pinned_at : new Date().toISOString().slice(0, 10),
       params: c.model.params,
@@ -312,6 +521,15 @@ export async function buildSnapshot(
           )
         : null,
     },
+    ...(codePaths.length
+      ? {
+          code: [...new Set(codePaths)].sort().map((p) => ({
+            path: p,
+            hash: hashText(files[p] ?? ''),
+            models: distinct(modelsInSource(files[p] ?? '', p)),
+          })),
+        }
+      : {}),
   });
   return {
     lock,
@@ -322,6 +540,9 @@ export async function buildSnapshot(
     system: [system, ...contextPaths.map((p) => files[p] ?? '')].filter(Boolean).join('\n\n'),
     knowledge: knowledgeText,
     warnings,
+    ...(model.env ? { modelEnv: model.env, modelValue: spelled(model.prefixes, model.provider, name) } : {}),
+    ...(model.nth && model.nth !== (c.model.nth ?? 1) ? { modelNth: model.nth } : {}),
+    ...(model.base_url ? { baseUrl: model.base_url } : {}),
   };
 }
 
@@ -349,10 +570,19 @@ const blobPath = (repo: Repo, hash: string) => {
 
 export const SETUP_FILES = ['.verctrl/config.yaml', '.verctrl/rules.yaml'];
 
-/** The component files a config names, as they are in `src`. `path#name` stands for the whole source file. */
-export async function componentFiles(src: SnapshotSource, config: Config): Promise<string[]> {
+/**
+ * The component files a config names, as they are in `src`. `path#name` stands for the whole source file.
+ * `code: false` leaves out the app's own source files, which a checkout may restore but never delete.
+ */
+export async function componentFiles(
+  src: SnapshotSource,
+  config: Config,
+  opts: { code?: boolean } = {},
+): Promise<string[]> {
   const c = config.components;
-  const patterns = [...c.prompt, ...c.tools].map((r) => splitRef(r)[0]);
+  const refs = [...c.prompt, ...c.tools].map((r) => splitRef(r));
+  const patterns = refs.filter(([, name]) => opts.code !== false || !name).map(([p]) => p);
+  if (opts.code !== false) patterns.push(...(await codeFiles(src, config)));
   const all = [...patterns, ...c.context, ...c.knowledge.map((k) => k.path)];
   return [...new Set((await Promise.all(all.map((p) => src.list(p)))).flat())].sort();
 }

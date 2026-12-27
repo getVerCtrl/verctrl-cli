@@ -8,11 +8,16 @@ export type Provider = z.infer<typeof Provider>;
 const hash = z.string().regex(/^sha256:[0-9a-f]{64}$/, 'expected sha256:<64 hex>');
 const nullableHash = hash.nullable();
 
-/** A model reference in config: the name comes from an env var or is given directly, never hardcoded in code. */
+/**
+ * A model reference in config. The name is the first of: `name`; the env var `name_env`; the model written in
+ * the source file `from` (the `nth` one there), so a switch in the code is seen as a change.
+ */
 export const ModelRef = z.object({
   provider: Provider,
   name: z.string().optional(),
   name_env: z.string().optional(),
+  from: z.string().optional(),
+  nth: z.number().int().positive().optional(),
   base_url: z.string().optional(),
   params: z.record(z.string(), z.unknown()).default({}),
 });
@@ -51,6 +56,8 @@ export const Config = z.object({
     context: z.array(z.string()).default([]),
     config: z.record(z.string(), z.unknown()).default({}),
     deps: z.string().optional(),
+    /** Source files that call a model: a change in them, or in any model they name, is a change to the app. */
+    code: z.array(z.string()).optional(),
   }),
   traces: z.object({ format: TraceFormat, path: z.string() }).optional(),
   world: z
@@ -108,6 +115,8 @@ export const AgentLock = z.object({
   config: z.record(z.string(), z.unknown()).default({}),
   deps: z.object({ lockfile: nullableHash }),
   evals: z.object({ rules: z.number().int(), hash: nullableHash }),
+  /** The app's own files that call a model, and the models each one names. Left out when none are listed. */
+  code: z.array(z.object({ path: z.string(), hash, models: z.array(z.string()).default([]) })).optional(),
 });
 export type AgentLock = z.infer<typeof AgentLock>;
 

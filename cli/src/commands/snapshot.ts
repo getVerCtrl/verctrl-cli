@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   type AgentLock,
+  type Config,
   canonicalYaml,
   changeTypes,
   type DiffEntry,
@@ -11,9 +13,10 @@ import {
   structuralDiff,
   WorldLock,
 } from '@verctrl/core';
-import { parse } from 'yaml';
+import { parse, parseDocument } from 'yaml';
 import type { Ctx } from '../context.js';
 import { git, loadConfig, loadRules, type Repo, UsageError, writeFileEnsured } from '../repo.js';
+import { appCode, modelFiles } from '../scan.js';
 import {
   buildSnapshot,
   componentFiles,
@@ -25,8 +28,13 @@ import {
   type SnapshotSource,
   snapshotIndex,
   storeSnapshot,
+  withCode,
   workingTree,
 } from '../snapshot.js';
+
+/** The first words of every check `verctrl ci` writes. */
+export const WRITTEN_BY_CI = '# Written by verctrl ci.';
+const SCENARIOS = '.verctrl/scenarios/scenarios.jsonl';
 
 export const LOCK_HEADER =
   '# agent.lock: written by verctrl, do not edit by hand. https://verctrl.com/docs/lockfiles\n';
@@ -36,10 +44,66 @@ export async function currentLock(repo: Repo): Promise<AgentLock | null> {
 }
 
 export async function buildWorking(repo: Repo) {
-  const config = await loadConfig(repo);
+  const config = await withCode(repo, await loadConfig(repo));
   const rules = await loadRules(repo);
   const prev = await currentLock(repo);
-  return { config, rules, built: await buildSnapshot(workingTree(repo), config, rules, prev) };
+  const built = await buildSnapshot(workingTree(repo), config, rules, prev);
+  built.warnings.push(...(await pinnedElsewhere(repo, config)));
+  return { config, rules, built };
+}
+
+/** A model pinned in the config hides a switch made in the code: say so when the two disagree. */
+async function pinnedElsewhere(repo: Repo, config: Config): Promise<string[]> {
+  const { name, provider } = config.components.model;
+  if (!name || provider === 'fixture') return [];
+  const src = workingTree(repo);
+  const files = modelFiles(await appCode(src, await src.list('**/*')));
+  const first = files.find((f) => f.ai && f.models.length);
+  if (!first || files.some((f) => f.models.some((m) => m.name === name))) return [];
+  const m = first.models[0];
+  return [
+    `the config pins the model to ${name}, but your code uses ${m?.name} (${first.path}:${m?.line}). ` +
+      `To follow the code, replace "name: ${name}" with "from: ${first.path}" in .verctrl/config.yaml`,
+  ];
+}
+
+/** What `init` and `ci` wrote outside .verctrl: their lines in .gitignore (unless it has other edits) and the check. */
+async function ownFiles(repo: Repo): Promise<string[]> {
+  const out: string[] = [];
+  const gi = repo.path('.gitignore');
+  if (existsSync(gi)) {
+    const tracked = await git(repo.root, ['ls-files', '--', '.gitignore']);
+    const edits = tracked
+      ? await git(repo.root, ['diff', 'HEAD', '-U0', '--', '.gitignore']).catch(() => '')
+      : '';
+    const lines = edits.split('\n').filter((l) => /^[+-](?![+-]{2} )/.test(l) && l.length > 1);
+    if (lines.every((l) => /verctrl/i.test(l))) out.push(gi);
+  }
+  const dir = join(await git(repo.root, ['rev-parse', '--show-toplevel']), '.github', 'workflows');
+  for (const f of existsSync(dir) ? await readdir(dir) : [])
+    if (/^verctrl.*\.yml$/.test(f) && (await readFile(join(dir, f), 'utf8')).startsWith(WRITTEN_BY_CI))
+      out.push(join(dir, f));
+  const gl = repo.path('.verctrl', 'gitlab-ci.yml');
+  if (existsSync(gl)) out.push(gl);
+  return out;
+}
+
+/** Keeps the config in step with the code: the files that choose a model, and where the main one is written. */
+async function saveCode(repo: Repo, config: Config, nth: number | undefined): Promise<void> {
+  const path = repo.path('.verctrl', 'config.yaml');
+  const doc = parseDocument(await readFile(path, 'utf8'));
+  const { code } = config.components;
+  const before = doc.getIn(['components', 'code']) as { toJSON(): string[] } | undefined;
+  let changed = false;
+  if (code && JSON.stringify(before?.toJSON() ?? []) !== JSON.stringify(code)) {
+    doc.setIn(['components', 'code'], code);
+    changed = true;
+  }
+  if (nth) {
+    doc.setIn(['components', 'model', 'nth'], nth);
+    changed = true;
+  }
+  if (changed) await writeFileEnsured(path, doc.toString({ lineWidth: 0 }));
 }
 
 export async function commitSnapshot(
@@ -47,10 +111,11 @@ export async function commitSnapshot(
   ctx: Ctx,
   opts: { message?: string; gitCommit?: boolean },
 ): Promise<void> {
-  const { built } = await buildWorking(repo);
+  const { built, config } = await buildWorking(repo);
   const prev = await currentLock(repo);
   const prevHash = prev ? hashValue(prev) : null;
   for (const w of built.warnings) ctx.log(ctx.c.worse(`warning: ${w}`));
+  await saveCode(repo, config, built.modelNth);
   await writeFileEnsured(repo.path('agent.lock'), LOCK_HEADER + canonicalYaml(built.lock));
   let commit: string | undefined;
   if (opts.gitCommit && opts.message && repo.git) {
@@ -62,22 +127,21 @@ export async function commitSnapshot(
       'world.lock',
       ...Object.keys(built.files),
     ].filter((p) => !p.includes('#') && existsSync(repo.path(p)));
+    paths.push(...(await ownFiles(repo)));
     await git(repo.root, ['add', '--', ...paths]);
+    // scenarios.commit: the masked situations, so CI and teammates have them. Never the folder's other files:
+    // tokens.jsonl holds what was masked.
+    if (config.scenarios.commit && existsSync(repo.path(SCENARIOS))) {
+      await git(repo.root, ['add', '-f', '--', SCENARIOS]);
+      paths.push(SCENARIOS);
+    }
     // Only these files: whatever else is staged stays staged.
     const staged = (
-      await git(repo.root, [
-        'diff',
-        '--cached',
-        '--relative',
-        '--no-renames',
-        '--name-only',
-        '-z',
-        '--',
-        ...paths,
-      ])
+      await git(repo.root, ['diff', '--cached', '--no-renames', '--name-only', '-z', '--', ...paths])
     )
       .split('\0')
-      .filter(Boolean);
+      .filter(Boolean)
+      .map((p) => `:(top,literal)${p}`);
     if (staged.length) {
       await git(repo.root, ['commit', '--only', '-m', opts.message, '--', ...staged]);
       commit = await git(repo.root, ['rev-parse', 'HEAD']);
@@ -139,6 +203,8 @@ export function describeDiff(diff: DiffEntry[]): string[] {
       out.push(`policy ${name} ${d.kind === 'changed' ? 'changed' : d.kind}`);
     } else if (top === 'config') {
       out.push(`config ${d.path.replace('config.', '')}: ${val(d.before)} → ${val(d.after)}`);
+    } else if (top === 'code') {
+      out.push(...describeCode(diff, d, seen));
     } else if (top === 'deps') {
       out.push('dependencies changed');
     } else if (top === 'evals') {
@@ -151,6 +217,28 @@ export function describeDiff(diff: DiffEntry[]): string[] {
     }
   }
   return out;
+}
+
+/** One line for a changed source file: the models it names when those changed, else that it changed. */
+function describeCode(diff: DiffEntry[], d: DiffEntry, seen: Set<string>): string[] {
+  type File = { path: string; models?: string[] };
+  if (d.path === 'code') {
+    const files = (v: unknown) => ((v as File[] | undefined) ?? []).map((f) => f.path).join(', ');
+    return [d.after ? `now tracking code: ${files(d.after)}` : `no longer tracking code: ${files(d.before)}`];
+  }
+  const path = /^code\[(.+?)\](\.|$)/.exec(d.path)?.[1] ?? '';
+  if (seen.has(`code:${path}`)) return [];
+  seen.add(`code:${path}`);
+  if (d.path === `code[${path}]`) return [`${path} ${d.kind}`];
+  const models = diff.find((x) => x.path === `code[${path}].models`);
+  const before = (models?.before as string[] | undefined) ?? [];
+  const after = (models?.after as string[] | undefined) ?? [];
+  const main = diff.find((x) => x.path === 'model.name');
+  const gone = before.filter((m) => !after.includes(m) && m !== main?.before);
+  const fresh = after.filter((m) => !before.includes(m) && m !== main?.after);
+  return gone.length || fresh.length
+    ? [`models in ${path}: ${gone.join(', ') || '(none)'} → ${fresh.join(', ') || '(none)'}`]
+    : [`code changed: ${path}`];
 }
 
 export async function statusCommand(repo: Repo, ctx: Ctx): Promise<void> {
@@ -304,7 +392,7 @@ export async function checkoutCommand(
     if (b) wanted.set(p, b);
   }
   // Component files the snapshot does not have would still be part of the agent: they go.
-  const extra = (await componentFiles(now, config)).filter((p) => !wanted.has(p));
+  const extra = (await componentFiles(now, config, { code: false })).filter((p) => !wanted.has(p));
 
   const restored: string[] = [];
   const unsaved: string[] = [];
@@ -327,11 +415,13 @@ export async function checkoutCommand(
   ctx.log(
     `restored agent@${shortHash(hashValue(lock))}: ${restored.length} file${restored.length === 1 ? '' : 's'} written${extra.length ? `, ${extra.length} removed (${extra.join(', ')})` : ''}`,
   );
-  if (lock.model.name.startsWith('$')) ctx.log(ctx.c.dim(`  model comes from ${lock.model.name}`));
-  else
+  const { built } = await buildWorking(repo).catch(() => ({ built: null }));
+  const same = built?.lock.model.name === lock.model.name;
+  ctx.log(ctx.c.dim(`  model ${lock.model.provider}/${lock.model.name}`));
+  if (!same && built?.modelEnv && !lock.model.name.startsWith('$'))
     ctx.log(
-      ctx.c.dim(
-        `  model pinned to ${lock.model.provider}/${lock.model.name}: set it in your environment if it comes from an env var`,
+      ctx.c.worse(
+        `  your environment still says ${built.lock.model.name}: set ${built.modelEnv}=${lock.model.name} (in your shell, .env and where the app runs)`,
       ),
     );
   ctx.result({ hash: hashValue(lock), restored, removed: extra });
@@ -344,5 +434,11 @@ export async function rollbackCommand(repo: Repo, ctx: Ctx, opts: { force?: bool
   const i = curHash ? index.map((e) => e.hash).lastIndexOf(curHash) : -1;
   const prev = i > 0 ? index[i - 1] : index.at(-2);
   if (!prev) throw new UsageError('there is no earlier snapshot to roll back to');
+  if (!opts.force && curHash && (await buildWorking(repo)).built.hash !== curHash)
+    ctx.log(
+      ctx.c.dim(
+        `you have edits since agent@${shortHash(curHash)}. To undo only those: verctrl checkout --force ${curHash.slice(7, 19)}`,
+      ),
+    );
   await checkoutCommand(repo, ctx, prev.hash, opts);
 }

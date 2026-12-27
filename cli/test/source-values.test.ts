@@ -77,7 +77,6 @@ describe('values written in source code', () => {
       { ref: 'src/agent.ts#tools', count: 2 },
       { ref: 'bot.py#TOOLS', count: 1 },
     ]);
-    expect(f.model).toEqual({ name: 'claude-sonnet-5-5', file: 'src/agent.ts', line: 19 });
   });
 
   it('verctrl init snapshots an inline prompt and tools, and a prompt edit shows up as a change', () => {

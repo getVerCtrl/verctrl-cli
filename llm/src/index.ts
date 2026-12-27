@@ -3,7 +3,7 @@ export * from './client.js';
 export * from './defaults.js';
 export { anthropicProvider } from './providers/anthropic.js';
 export { googleProvider } from './providers/google.js';
-export { openaiProvider } from './providers/openai.js';
+export { KEY_BY_HOST, openaiProvider } from './providers/openai.js';
 export {
   estimateTokens,
   registerScriptedModel,

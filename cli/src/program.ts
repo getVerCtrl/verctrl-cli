@@ -2,8 +2,10 @@ import { ExitCode } from '@verctrl/core';
 import { BudgetExceededError, fsCache, LlmClient, resolveModel } from '@verctrl/llm';
 import { STARTER_RULES } from '@verctrl/rules';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
-import { evalCommand, showCommand } from './commands/eval.js';
+import { ciCommand } from './commands/ci.js';
+import { compareCommand, evalCommand, showCommand } from './commands/eval.js';
 import { initCommand } from './commands/init.js';
+import { logCommand } from './commands/log.js';
 import { rulesAdd, rulesList, rulesTest } from './commands/rules.js';
 import {
   branchCommand,
@@ -16,7 +18,8 @@ import {
 } from './commands/snapshot.js';
 import { incidentAdd, tracesImport, worldBuild, worldStatus } from './commands/world.js';
 import { type Ctx, makeCtx } from './context.js';
-import { findRepo, loadConfig, UsageError } from './repo.js';
+import { applyDotenv } from './dotenv.js';
+import { findRepo, initRepo, loadConfig, UsageError } from './repo.js';
 import { VERSION } from './version.js';
 
 export { VERSION };
@@ -55,7 +58,12 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
       onCtx(ctx);
       await fn(ctx, ...a);
     };
-  const repo = () => findRepo(program.opts<{ cwd?: string }>().cwd ?? process.cwd());
+  const cwd = () => program.opts<{ cwd?: string }>().cwd ?? process.cwd();
+  const repo = async () => {
+    const r = await findRepo(cwd());
+    applyDotenv(r);
+    return r;
+  };
   const judgeFor = async () => {
     const r = await repo();
     const cfg = await loadConfig(r);
@@ -66,7 +74,10 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
         await loadFixtureModels(r);
       }
       return {
-        client: new LlmClient({ cache: fsCache(r.path('.verctrl', 'cache', 'llm')) }),
+        client: new LlmClient({
+          cache: fsCache(r.path('.verctrl', 'cache', 'llm')),
+          guardHosts: true,
+        }),
         model: { provider: m.provider, model: m.model, ...(m.base_url ? { base_url: m.base_url } : {}) },
       };
     } catch {
@@ -89,7 +100,11 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .description('detect the agent, write .verctrl/config.yaml, create agent.lock')
     .option('--force', 're-detect even if a config exists')
     .option('--name <agent>', 'agent name')
-    .action(wrap(async (ctx, o) => initCommand(await repo(), ctx, o as { force?: boolean; name?: string })));
+    .action(
+      wrap(async (ctx, o) =>
+        initCommand(await initRepo(cwd()), ctx, o as { force?: boolean; name?: string }),
+      ),
+    );
 
   program
     .command('commit')
@@ -108,6 +123,12 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .command('status')
     .description('what changed since the last snapshot, in plain words')
     .action(wrap(async (ctx) => statusCommand(await repo(), ctx)));
+  program
+    .command('log')
+    .description('every version of your app: its model, what changed, who changed it, and how it did')
+    .option('--models', 'only the versions that changed a model')
+    .option('-n <count>', 'how many versions to show', count(), 20)
+    .action(wrap(async (ctx, o) => logCommand(await repo(), ctx, o as { models?: boolean; n?: number })));
   program
     .command('branch <name>')
     .description('create a git branch')
@@ -238,6 +259,7 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
         'report-only',
       ]),
     )
+    .option('--model <model>', 'try another model without changing your code, for example openai/<model>')
     .option('--budget <usd>', 'model spend cap for this run', usd)
     .option('--concurrency <n>', 'parallel scenarios', count())
     .option('--dry-run', 'print episodes, estimated model calls and cost, then exit')
@@ -259,6 +281,35 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     );
 
   program
+    .command('compare <models...>')
+    .description('rehearse your app as it is now on other models, and show how each one did')
+    .option('--episodes <n>', 'scenarios to sample', count())
+    .option('--seed <s>', 'sampling and run seed', count(0))
+    .addOption(new Option('--noise <mode>', 'noise baseline').choices(['full', 'sample', 'off']))
+    .option('--budget <usd>', 'model spend cap for each model', usd)
+    .option('--concurrency <n>', 'parallel scenarios', count())
+    .option('--dry-run', 'print estimated model calls and cost for each model, then exit')
+    .action(
+      wrap(async (ctx, models, o) =>
+        compareCommand(await repo(), ctx, models as string[], o as Parameters<typeof compareCommand>[3]),
+      ),
+    );
+
+  program
+    .command('ci')
+    .description('add the merge check to this project, and share its situations with it')
+    .argument('<host>', 'github or gitlab')
+    .action(
+      wrap(async (ctx, host) => {
+        if (host !== 'github' && host !== 'gitlab')
+          throw new UsageError(
+            'verctrl ci github, or verctrl ci gitlab. Another CI: https://verctrl.com/docs/ci',
+          );
+        await ciCommand(await repo(), ctx, host);
+      }),
+    );
+
+  program
     .command('show [run]')
     .description("show a run's report (default: the last run)")
     .option('--worse', 'worse episodes with before and after')
@@ -270,8 +321,8 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
 
   const incident = program.command('incident').description('turn episodes into permanent scenarios');
   incident
-    .command('add <episode-id>')
-    .description('turn an episode into a permanent scenario')
+    .command('add <id>')
+    .description('keep a failure as a permanent test: the id shown by verctrl show --worse')
     .option('--share', "also add it to the team's shared suite (cloud, Team)")
     .option('--project <name>', 'project (default: the agent name)')
     .action(

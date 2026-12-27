@@ -30,11 +30,14 @@ context: { policies: [{ name: returns, hash: sha256:… }] }
 config: { top_k: 8 }
 deps: { lockfile: sha256:… }      # or null
 evals: { rules: 12, hash: sha256:… }  # or null with no rules
+code: [{ path: src/agent.ts, hash: sha256:…, models: [<model id>] }]   # only with components.code or model.from
 ```
 
 - `provider`: `anthropic`, `openai`, `google`, `openai-compatible`, or `fixture` (simulated demo models).
-- `name`: the resolved model id. When it comes from an unset env var, it is recorded as `$AGENT_MODEL`
-  and `commit` warns.
+- `name`: the resolved model id. When it comes from an env var that is not set, the recorded one stays; with none
+  recorded it is written as `$AGENT_MODEL` and `commit` warns.
+- `code`: the source files that choose a model, and every model each one names (since 0.1.6). A lock without it
+  hashes as before.
 - Tool `version`: the tool file's own `version` field, else carried from the previous lock, else `1.0`.
   `schema` is the hash of `{ name, description, input_schema }`.
 - `knowledge.documents`: files, or items when a file is a JSON array (or an object holding one).
@@ -68,6 +71,7 @@ agent.lock, world.lock          committed
 .verctrl/rules.yaml             committed
 .verctrl/twins/                 committed
 .verctrl/scenarios/             gitignored: redacted traces, scenarios, incidents, the local token map
+  scenarios.jsonl               committed with scenarios.commit: true (`verctrl ci` turns it on)
 .verctrl/blobs/                 gitignored: content-addressed files of every snapshot + snapshots.jsonl
 .verctrl/cache/                 gitignored: model-call cache (llm/) and episode cache (episodes/)
 .verctrl/runs/<run-id>/         gitignored: report.json, report.html, episodes.jsonl, calls.jsonl

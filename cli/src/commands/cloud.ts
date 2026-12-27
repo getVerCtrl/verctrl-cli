@@ -3,10 +3,17 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ExitCode, Rule } from '@verctrl/core';
+import { ExitCode, type Provider, Rule } from '@verctrl/core';
 import type { Ctx } from '../context.js';
 import { loadConfig, loadRules, type Repo, readJsonl, saveRules, UsageError, writeJsonl } from '../repo.js';
-import { buildSnapshot, resolveSource, workingTree } from '../snapshot.js';
+import {
+  type BuildOptions,
+  buildSnapshot,
+  configAt,
+  resolveSource,
+  withCode,
+  workingTree,
+} from '../snapshot.js';
 import { currentLock } from './snapshot.js';
 import { paths, readWorldLock } from './world.js';
 
@@ -232,14 +239,28 @@ export async function pushCommand(
     run_id: string;
     agent: string;
     baseline: { lock: string; ref?: string };
-    candidate: { lock: string };
+    candidate: { lock: string; model?: string };
   };
   const episodes = existsSync(join(dir, 'episodes.jsonl'))
     ? await readFile(join(dir, 'episodes.jsonl'), 'utf8')
     : undefined;
-  const config = await loadConfig(repo);
+  const config = await withCode(repo, await loadConfig(repo));
   const rules = await loadRules(repo);
-  const cand = await buildSnapshot(workingTree(repo), config, rules, await currentLock(repo));
+  // The snapshot that was rehearsed: on today's model, on the one in agent.lock (CI), or on the one being tried.
+  const lock = await currentLock(repo);
+  const [provider, ...name] = (report.candidate.model ?? '').split('/');
+  const tries: BuildOptions[] = [
+    {},
+    { prefer: 'lock' },
+    { model: { provider: provider as Provider, name: name.join('/') } },
+  ];
+  let cand = await buildSnapshot(workingTree(repo), config, rules, lock);
+  for (const t of tries) {
+    if (cand.hash === report.candidate.lock) break;
+    if (t.model && !name.length) break;
+    const b = await buildSnapshot(workingTree(repo), config, rules, lock, t);
+    if (b.hash === report.candidate.lock) cand = b;
+  }
   const spec = (s: typeof cand) => ({
     provider: s.lock.model.provider,
     model: s.lock.model.name,
@@ -252,7 +273,9 @@ export async function pushCommand(
   try {
     const b = await resolveSource(repo, report.baseline.ref ?? report.baseline.lock);
     if (b.lock) {
-      const built = await buildSnapshot(b.source, config, rules, b.lock);
+      const built = await buildSnapshot(b.source, await configAt(b.source, config), rules, b.lock, {
+        prefer: 'lock',
+      });
       baseline = { hash: report.baseline.lock, lock: b.lock, spec: spec(built) };
     }
   } catch {

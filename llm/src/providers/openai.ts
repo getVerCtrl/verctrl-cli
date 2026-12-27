@@ -1,6 +1,20 @@
 import OpenAI from 'openai';
 import type { LlmRequest, LlmResponse, ProviderClient } from '../types.js';
 
+/** Services with an OpenAI-compatible endpoint keep their key under their own name. */
+export const KEY_BY_HOST: Record<string, string> = {
+  'openrouter.ai': 'OPENROUTER_API_KEY',
+  'api.groq.com': 'GROQ_API_KEY',
+  'api.mistral.ai': 'MISTRAL_API_KEY',
+  'api.deepseek.com': 'DEEPSEEK_API_KEY',
+  'api.x.ai': 'XAI_API_KEY',
+  'api.together.xyz': 'TOGETHER_API_KEY',
+};
+const hostKey = (url: string) => {
+  const name = URL.canParse(url) ? KEY_BY_HOST[new URL(url).hostname] : undefined;
+  return name ? process.env[name] : undefined;
+};
+
 /** OpenAI Chat Completions, also used for any OpenAI-compatible endpoint via base_url. */
 export function openaiProvider(opts: { apiKey?: string; baseURL?: string } = {}): ProviderClient {
   const clients = new Map<string, OpenAI>();
@@ -10,7 +24,7 @@ export function openaiProvider(opts: { apiKey?: string; baseURL?: string } = {})
     if (!c) {
       c = new OpenAI({
         maxRetries: 4,
-        apiKey: opts.apiKey || process.env.OPENAI_API_KEY || 'unset',
+        apiKey: opts.apiKey || hostKey(key) || process.env.OPENAI_API_KEY || 'unset',
         ...(baseURL || opts.baseURL ? { baseURL: baseURL ?? opts.baseURL } : {}),
       });
       clients.set(key, c);
@@ -92,6 +106,9 @@ export function openaiProvider(opts: { apiKey?: string; baseURL?: string } = {})
         usage: {
           input_tokens: res.usage?.prompt_tokens ?? 0,
           output_tokens: res.usage?.completion_tokens ?? 0,
+          ...(res.usage?.prompt_tokens_details?.cached_tokens
+            ? { cached_input_tokens: res.usage.prompt_tokens_details.cached_tokens }
+            : {}),
         },
         model: res.model,
       };

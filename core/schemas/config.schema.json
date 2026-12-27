@@ -52,6 +52,14 @@
             "name_env": {
               "type": "string"
             },
+            "from": {
+              "type": "string"
+            },
+            "nth": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
             "base_url": {
               "type": "string"
             },
@@ -113,6 +121,12 @@
         },
         "deps": {
           "type": "string"
+        },
+        "code": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": ["model"]
@@ -213,6 +227,14 @@
             "name_env": {
               "type": "string"
             },
+            "from": {
+              "type": "string"
+            },
+            "nth": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
             "base_url": {
               "type": "string"
             },
@@ -239,6 +261,14 @@
             },
             "name_env": {
               "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "nth": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
             },
             "base_url": {
               "type": "string"

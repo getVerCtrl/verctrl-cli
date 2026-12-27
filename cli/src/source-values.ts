@@ -194,10 +194,22 @@ function assignmentAt(text: string, name: string): number | null {
   return m ? m.index + m[0].length : null;
 }
 
+/** Where a value is given inside a call or an object: `system: '…'` (JavaScript) or `system="…"` (Python). */
+function propertyAt(text: string, name: string): number | null {
+  const m = new RegExp(`[{,(\\n]\\s*["']?${name.replace(/[$]/g, '\\$')}["']?\\s*[:=](?![=:])`).exec(text);
+  return m ? m.index + m[0].length : null;
+}
+
 /** The literal value assigned to `name` in a source file, or undefined when it is not a plain literal. */
 export function readSourceValue(text: string, name: string): Literal | undefined {
-  const at = assignmentAt(text, name);
-  if (at === null) return undefined;
+  const assigned = assignmentAt(text, name);
+  const v = assigned === null ? undefined : literalAt(text, assigned);
+  if (v !== undefined) return v;
+  const inside = propertyAt(text, name);
+  return inside === null ? undefined : literalAt(text, inside);
+}
+
+function literalAt(text: string, at: number): Literal | undefined {
   const r = new Reader(text);
   r.i = at;
   const v = r.value();
@@ -211,17 +223,15 @@ export function readSourceValue(text: string, name: string): Literal | undefined
 export interface SourceFindings {
   prompts: { ref: string; chars: number }[];
   tools: { ref: string; count: number }[];
-  /** A model name written as a literal next to `model`, e.g. model: 'claude-sonnet-5-5'. */
-  model: { name: string; file: string; line: number } | null;
 }
 
 const PROMPT_NAME =
-  /^(system_?prompt|system_?message|system|instructions|prompt|system_?instructions|agent_?prompt)$/i;
+  /^([a-z]+_)*(system_?prompt|system_?message|system|instructions?|prompt|system_?instructions?|agent_?prompt)$/i;
 const TOOLS_NAME = /^(tools|tool_?defs|tool_?definitions|tool_?schemas|functions|tools_?list)$/i;
 
-/** Prompts, tool lists and a model name written in an agent's source files (for `verctrl init`). */
+/** Prompts and tool lists written in an agent's source files (for `verctrl init`). */
 export function findInSource(files: { path: string; text: string }[]): SourceFindings {
-  const out: SourceFindings = { prompts: [], tools: [], model: null };
+  const out: SourceFindings = { prompts: [], tools: [] };
   for (const { path, text } of files) {
     const names = new Set(
       [
@@ -230,6 +240,11 @@ export function findInSource(files: { path: string; text: string }[]): SourceFin
         ),
       ].map((m) => m[1] as string),
     );
+    // Given straight to the call: generateText({ system: '…' }), Agent(instructions="…").
+    for (const m of text.matchAll(
+      /[{,(\n]\s*(system|instructions|systemInstruction|system_instruction)\s*[:=]\s*["'`]/g,
+    ))
+      names.add(m[1] as string);
     for (const name of names) {
       if (PROMPT_NAME.test(name)) {
         const v = readSourceValue(text, name);
@@ -250,10 +265,6 @@ export function findInSource(files: { path: string; text: string }[]): SourceFin
           if (count) out.tools.push({ ref: `${path}#${name}`, count });
         }
       }
-    }
-    if (!out.model) {
-      const m = /\bmodel(?:_name|Name|Id|_id)?["']?\s*[:=]\s*["']([A-Za-z0-9][\w.:/@-]{2,80})["']/.exec(text);
-      if (m?.[1]) out.model = { name: m[1], file: path, line: text.slice(0, m.index).split('\n').length };
     }
   }
   return out;

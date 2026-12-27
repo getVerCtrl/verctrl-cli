@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,8 +17,11 @@ import {
   structuralDiff,
 } from '@verctrl/core';
 import {
+  assumedPrice,
   fsCache,
   hasCredentials,
+  hostAllowed,
+  hostHelp,
   keyHelp,
   LlmClient,
   PROVIDER_HOSTS,
@@ -37,7 +40,10 @@ import {
   TwinHost,
   type WorldOptions,
 } from '@verctrl/world';
-import type { Ctx } from '../context.js';
+import { type Ctx, makeCtx } from '../context.js';
+import { readDotenv } from '../dotenv.js';
+import { copyInstalled, redirectedEnv } from '../installed.js';
+import { parseModelArg } from '../models.js';
 import {
   git,
   loadConfig,
@@ -56,6 +62,7 @@ import {
   findSnapshot,
   resolveSource,
   type SnapshotSource,
+  withCode,
   workingTree,
 } from '../snapshot.js';
 import { VERSION } from '../version.js';
@@ -74,6 +81,8 @@ export interface EvalOptions {
   concurrency?: number;
   /** Fetch the break forecast first (needs login): high-risk scenarios run first, and it heads the report. */
   forecast?: boolean;
+  /** Rehearse this model in place of the app's own: `provider/name`, or a name whose family says the provider. */
+  model?: string;
 }
 
 /** Loads the simulated fixture models when a side uses provider `fixture` (demos and tests only). */
@@ -165,8 +174,11 @@ async function defaultBaseline(
   );
 }
 
+const isPinned = (s: BuiltSnapshot) => !s.lock.model.name.startsWith('$');
+const modelId = (s: BuiltSnapshot) => `${s.lock.model.provider}/${s.lock.model.name}`;
+
 export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Promise<void> {
-  const config = await loadConfig(repo);
+  const config = await withCode(repo, await loadConfig(repo));
   const rules = await loadRules(repo);
   if (!rules.rules.length)
     throw new UsageError(
@@ -174,16 +186,42 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     );
   const world = await readWorldLock(repo);
   const allScenarios = await loadScenarios(repo);
-  if (!world || !allScenarios.length)
-    throw new UsageError('no world yet: verctrl traces import <file|dir> && verctrl world build');
+  if (world && !allScenarios.length)
+    throw new UsageError(
+      `world.lock lists ${world.scenarios.count} situations, but they are not in this copy of the project: they stay on the machine that built them. ` +
+        'To share them with CI and your team (personal details are masked), run there: verctrl ci github (or gitlab), then commit and push',
+    );
+  if (!world) throw new UsageError('no world yet: verctrl traces import <file|dir> && verctrl world build');
 
-  const candidate = await buildSnapshot(workingTree(repo), config, rules, await currentLock(repo));
-  const base = opts.baseline
+  const committed = await currentLock(repo);
+  const wanted = opts.model ? parseModelArg(opts.model, config.components.model.provider) : undefined;
+  // In CI, agent.lock says which model this change uses: the runner's own environment does not.
+  const candidate = await buildSnapshot(workingTree(repo), config, rules, committed, {
+    ...(wanted ? { model: wanted } : {}),
+    ...(opts.ci ? { prefer: 'lock' as const } : {}),
+  });
+  // Trying another model: the app as it is now, on its own model, is what it is compared with.
+  const base: { ref: string; source: SnapshotSource; lock: AgentLock | null } = opts.baseline
     ? { ref: opts.baseline, ...(await resolveSource(repo, opts.baseline)) }
-    : await defaultBaseline(repo, !!opts.ci);
-  const baseConfig = await configAt(base.source, config);
-  const baseline = await buildSnapshot(base.source, baseConfig, rules, base.lock);
+    : wanted
+      ? { ref: 'working tree', source: workingTree(repo), lock: null }
+      : await defaultBaseline(repo, !!opts.ci);
+  const own = !!wanted && !opts.baseline;
+  const baseConfig = own ? config : await configAt(base.source, config);
+  const baseline = base.lock
+    ? await buildSnapshot(base.source, baseConfig, rules, base.lock, { prefer: 'lock' })
+    : await buildSnapshot(base.source, baseConfig, rules, committed, opts.ci ? { prefer: 'lock' } : {});
   const baselineHash = base.lock ? hashValue(base.lock) : baseline.hash;
+  const http = config.runtime.kind === 'http';
+  if (wanted && http && !candidate.modelEnv)
+    throw new UsageError(
+      'verCtrl cannot switch the model inside your server: it is written in the code. Read it from an environment variable with your current model as the default ' +
+        '(process.env.AGENT_MODEL ?? \'…\', or os.getenv("AGENT_MODEL", "…")), run verctrl init --force, and try again',
+    );
+  if (wanted && modelId(baseline) === modelId(candidate))
+    throw new UsageError(
+      `your app already uses ${modelId(candidate)}: name another model to compare it with`,
+    );
 
   const seed = opts.seed ?? 42;
   const episodes = opts.episodes ?? config.eval.episodes;
@@ -198,7 +236,8 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
 
   const providers = new Set<Provider>([baseline.lock.model.provider, candidate.lock.model.provider]);
   if (providers.has('fixture')) await loadFixtureModels(repo);
-  const agentProvider = candidate.lock.model.provider;
+  // Trying models: the judge and the customers stay the same for each one.
+  const agentProvider = (wanted ? baseline : candidate).lock.model.provider;
   const role = (ref: Config['eval']['judge'], r: 'judge' | 'counterparty' | 'generated_twin') => {
     try {
       return resolveModel(ref, r, agentProvider);
@@ -207,6 +246,22 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     }
   };
   const limitations: string[] = [];
+  if (base.lock && !isPinned(baseline) !== !isPinned(candidate))
+    limitations.push(
+      `the ${isPinned(baseline) ? 'new' : 'old'} version does not say which model it uses: set its environment variable and run verctrl commit`,
+    );
+  if (base.lock && isPinned(candidate) && base.lock.model.name.startsWith('$'))
+    limitations.push(
+      `the old version did not record its model, so a switch of model since then is not tested`,
+    );
+  // A pass must say what the snapshot could not make out.
+  limitations.push(
+    ...new Set([
+      ...candidate.warnings.filter((w) => !http || !w.startsWith('model name is not set')),
+      ...(own ? [] : baseline.warnings.filter((w) => /agent\.lock/.test(w))),
+    ]),
+  );
+  limitations.push(...notRehearsed(baseline, candidate, http));
   const usable = <T extends { provider: Provider; model: string }>(
     m: T | undefined,
     what: string,
@@ -240,14 +295,23 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
         'tool calls nothing else can answer make the episode unverified',
       )
     : undefined;
-  if (!hasCredentials(candidate.lock.model.provider) && config.runtime.kind !== 'http') {
-    throw new UsageError(
-      `no credentials for ${candidate.lock.model.provider}, which runs the agent itself: ${keyHelp(candidate.lock.model.provider)}.`,
-    );
-  }
+  const builtin = [...(http ? [] : [candidate]), ...(baseConfig.runtime.kind === 'http' ? [] : [baseline])];
+  for (const snap of builtin)
+    if (!opts.dryRun && !hasCredentials(snap.lock.model.provider))
+      throw new UsageError(
+        `no credentials for ${snap.lock.model.provider}, which runs ${snap === candidate ? 'the agent itself' : 'the old version of your agent'}: ${keyHelp(snap.lock.model.provider)}.`,
+      );
   for (const r of [judge, counterparty, generated]) if (r) providers.add(r.provider);
 
   for (const l of limitations) ctx.log(ctx.c.worse(`warning: ${l}`));
+  for (const snap of builtin)
+    if (!isPinned(snap))
+      throw new UsageError(
+        `no model for the ${snap === baseline ? 'old' : 'new'} version: ${snap.modelEnv ? `set ${snap.modelEnv} (in your shell or .env)` : snap.warnings.filter((w) => /model/.test(w)).join('. ') || 'set components.model in .verctrl/config.yaml'}`,
+      );
+  // An address in a project's files gets the chats and a key: only services everybody knows, or ones you allowed.
+  for (const url of [...builtin.map((s) => s.baseUrl), judge?.base_url, counterparty?.base_url])
+    if (url && !opts.dryRun && !hostAllowed(url)) throw new UsageError(hostHelp(url));
   if (opts.dryRun)
     return dryRun(ctx, {
       scenarios,
@@ -264,14 +328,34 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   const llm = new LlmClient({
     cache: fsCache(repo.path('.verctrl', 'cache', 'llm')),
     budgetUsd: opts.budget ?? config.eval.budget_usd,
+    assumePrices: true,
+    guardHosts: true,
   });
   // The budget counts dollars, so it cannot stop a model whose price is unknown.
-  const paid = [judge, counterparty, generated].map((m) => m && ([m.provider, m.model] as const));
-  if (config.runtime.kind !== 'http')
-    for (const { lock } of [baseline, candidate]) paid.push([lock.model.provider, lock.model.name]);
-  const unpriced = [
-    ...new Set(paid.flatMap((m) => (m && m[0] !== 'fixture' && !priceFor(m[0], m[1]) ? [m.join('/')] : []))),
-  ];
+  const paid: { provider: Provider; model: string; base_url?: string }[] = [
+    judge,
+    counterparty,
+    generated,
+  ].filter((m) => !!m);
+  for (const s of builtin)
+    paid.push({
+      provider: s.lock.model.provider,
+      model: s.lock.model.name,
+      ...(s.baseUrl ? { base_url: s.baseUrl } : {}),
+    });
+  const unpriced: string[] = [];
+  for (const m of new Map(paid.map((x) => [`${x.provider}/${x.model}`, x])).values()) {
+    if (m.provider === 'fixture' || priceFor(m.provider, m.model)) continue;
+    const id = `${m.provider}/${m.model}`;
+    const guess = assumedPrice(m.provider, m.model, m.base_url);
+    if (!guess) unpriced.push(id);
+    else if (guess.output)
+      ctx.log(
+        ctx.c.dim(
+          `no price is known for ${id} yet: counted at $${guess.input} in and $${guess.output} out per million tokens, a cautious guess. Set VERCTRL_PRICES for the real one.`,
+        ),
+      );
+  }
   if (unpriced.length && llm.mode === 'live') {
     const why = `no price is known for ${unpriced.join(', ')}, so the budget of $${opts.budget ?? config.eval.budget_usd} cannot stop it`;
     const how = `set VERCTRL_PRICES='${JSON.stringify(Object.fromEntries(unpriced.map((m) => [m, { input: 1, output: 4 }])))}' with its prices per million tokens (0 for a model you run yourself)`;
@@ -315,7 +399,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
 
   // Default-deny network: model providers, declared sandboxes, and localhost for an http agent.
   const hosts = [...providers].flatMap((p) => PROVIDER_HOSTS[p] ?? []);
-  for (const m of [config.components.model.base_url, judge?.base_url, counterparty?.base_url])
+  for (const m of [baseline.baseUrl, candidate.baseUrl, judge?.base_url, counterparty?.base_url])
     if (m) hosts.push(new URL(m).hostname);
   const restoreNetwork = installNetworkPolicy({
     hosts,
@@ -331,11 +415,15 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
       which: 'baseline' | 'candidate',
       cfg: Config,
     ): Promise<Side> => {
+      const env =
+        snap.modelEnv && isPinned(snap) ? { [snap.modelEnv]: snap.modelValue ?? snap.lock.model.name } : {};
       if (cfg.runtime.kind === 'http') {
         let cwd = repo.root;
+        let dotenv: Record<string, string> = {};
+        let moved: Record<string, string> = {};
         // The server's own code is not in agent.lock: the baseline is cached by its git tree, the candidate never.
         let version: string | null = null;
-        if (which === 'baseline') {
+        if (which === 'baseline' && (opts.baseline || !wanted)) {
           const { commit } = base.source;
           if (!commit)
             throw new UsageError(
@@ -344,13 +432,27 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
           const top = await mkdtemp(join(tmpdir(), 'verctrl-baseline-'));
           await rm(top, { recursive: true, force: true });
           await git(repo.root, ['worktree', 'add', '--detach', top, commit]);
+          const folder = await git(repo.root, ['rev-parse', '--show-prefix']);
           cleanup.push(async () => {
             await git(repo.root, ['worktree', 'remove', '--force', top]).catch(() => undefined);
+            await rm(top, { recursive: true, force: true }).catch(() => undefined);
+            await git(repo.root, ['worktree', 'prune']).catch(() => undefined);
           });
-          const folder = await git(repo.root, ['rev-parse', '--show-prefix']);
-          cwd = join(top, folder);
+          // Paths that programs print and compare have no links in them.
+          const at = await realpath(top);
+          const packages = await copyInstalled(repo, at, commit);
+          moved = await redirectedEnv(repo, at);
+          if (packages && baseline.lock.deps.lockfile !== candidate.lock.deps.lockfile)
+            limitations.push(
+              'your dependencies changed: unless its start command installs them, the old version ran with the packages installed now, so the effect of that change is not tested',
+            );
+          cwd = join(at, folder);
+          // A clean checkout has no .env. What the shell sets still wins.
+          dotenv = Object.fromEntries(
+            Object.entries(readDotenv(repo)).filter(([k]) => process.env[k] === undefined),
+          );
           const tree = await git(repo.root, ['rev-parse', `${commit}^{tree}`]);
-          version = hashValue({ tree, folder, runtime: cfg.runtime });
+          version = hashValue({ tree, folder, runtime: cfg.runtime, env, dotenv, packages });
         }
         const port = await freePort();
         const agent = new HttpAgent({
@@ -361,20 +463,33 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
           cwd,
           port,
           tool_defs: snap.tools,
+          env: { ...dotenv, ...moved, ...env },
         });
-        await agent.start();
+        await agent.start().catch((e: Error) => {
+          if (which === 'candidate' || cwd === repo.root) throw e;
+          throw new Error(
+            `the old version of your server did not start. It runs from a clean checkout with a copy of your installed packages and .env: whatever else git ignores, such as a build folder, must be made by runtime.start (for example npm run build && npm start).\n${e.message}`,
+          );
+        });
         cleanup.push(() => agent.stop());
         return { id, agent, version };
       }
-      const m = resolveModel(cfg.components.model, 'agent', snap.lock.model.provider);
       return {
         id,
-        ...(m.base_url ? { version: m.base_url } : {}),
+        // Everything that shapes its answers: a lock can be older than the files it stands for.
+        version: hashValue({
+          model: snap.lock.model.name,
+          provider: snap.lock.model.provider,
+          params: snap.lock.model.params,
+          base_url: snap.baseUrl ?? null,
+          system: snap.system,
+          tools: snap.tools,
+        }),
         agent: new BuiltinAgent(
           {
             provider: snap.lock.model.provider,
-            model: snap.lock.model.name.startsWith('$') ? m.model : snap.lock.model.name,
-            ...(m.base_url ? { base_url: m.base_url } : {}),
+            model: snap.lock.model.name,
+            ...(snap.baseUrl ? { base_url: snap.baseUrl } : {}),
             params: snap.lock.model.params,
             system: snap.system,
             tools: snap.tools,
@@ -489,7 +604,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
       },
       candidate: {
         lock: candidate.hash,
-        ref: 'working tree',
+        ref: wanted ? `working tree on ${modelId(candidate)}` : 'working tree',
         model: `${candidate.lock.model.provider}/${candidate.lock.model.name}`,
       },
       world: { id: world.world, lock: hashValue(world), calibration_error: world.calibration.error },
@@ -541,6 +656,131 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   }
 }
 
+/** Changes to the app that this run did not exercise. A pass must never read as if they were tested. */
+function notRehearsed(a: BuiltSnapshot, b: BuiltSnapshot, http: boolean): string[] {
+  if (http) return [];
+  const before = new Map((a.lock.code ?? []).map((f) => [f.path, f]));
+  const added = a.lock.code
+    ? (b.lock.code ?? []).filter((f) => !before.has(f.path) && f.models.some((m) => m !== b.lock.model.name))
+    : [];
+  const changed = (b.lock.code ?? []).filter(
+    (f) => before.has(f.path) && before.get(f.path)?.hash !== f.hash,
+  );
+  const out = added.map(
+    (f) =>
+      `${f.path} is new and uses ${f.models.join(', ')}: only the main model is rehearsed here. The http runtime runs your own code with all of them`,
+  );
+  for (const f of changed) {
+    const old = before.get(f.path)?.models ?? [];
+    const swap = (x: string[], y: string[], main: string) => x.filter((m) => !y.includes(m) && m !== main);
+    const gone = swap(old, f.models, a.lock.model.name);
+    const fresh = swap(f.models, old, b.lock.model.name);
+    if (gone.length || fresh.length)
+      out.push(
+        `${f.path} also changed another model (${gone.join(', ') || 'none'} → ${fresh.join(', ') || 'none'}): only the main model is rehearsed here. The http runtime runs your own code with all of them`,
+      );
+  }
+  if (changed.length && !out.length && !changeTypes(a.lock, b.lock).length)
+    out.push(
+      `only code changed (${changed.map((f) => f.path).join(', ')}), and this run rehearses the prompt, tools and model. The http runtime runs your own code`,
+    );
+  return out;
+}
+
+export interface ModelRow {
+  model: string;
+  same?: number;
+  better?: number;
+  worse?: number;
+  noisy?: number;
+  tested?: number;
+  blocked?: boolean;
+  /** USD per million tokens, when known. */
+  price?: { input: number; output: number } | null;
+  cost_usd?: number;
+  run?: string;
+  error?: string;
+}
+
+/** Rehearses the app as it is on each of these models, and says how each did against the one it uses now. */
+export async function compareCommand(
+  repo: Repo,
+  ctx: Ctx,
+  models: string[],
+  opts: Omit<EvalOptions, 'model' | 'baseline'>,
+): Promise<void> {
+  const rows: ModelRow[] = [];
+  let now = '';
+  for (const model of [...new Set(models)]) {
+    if (opts.dryRun) {
+      ctx.log(ctx.c.bold(model));
+      await evalCommand(repo, ctx, { ...opts, model });
+      rows.push({ model, ...(ctx.output as object) });
+      continue;
+    }
+    ctx.log(ctx.c.dim(`rehearsing on ${model}…`));
+    const quiet = makeCtx({ json: true });
+    try {
+      await evalCommand(repo, quiet, { ...opts, model, gate: 'no-regressions' });
+      const r = quiet.output as Report;
+      now = r.baseline.model;
+      const id = r.candidate.model;
+      const [provider, ...name] = id.split('/');
+      rows.push({
+        model: id,
+        same: r.counts.same,
+        better: r.counts.better,
+        worse: r.counts.worse,
+        noisy: r.counts.noisy,
+        tested: r.counts.total - r.counts.errors - r.counts.unverified,
+        blocked: r.verdict.blocked,
+        price: priceFor(provider as Provider, name.join('/')),
+        cost_usd: r.cost.usd,
+        run: r.run_id,
+        ...(quiet.exitCode === ExitCode.Infrastructure
+          ? { error: r.partial_reason ?? 'too few situations could be tested' }
+          : {}),
+      });
+    } catch (e) {
+      rows.push({ model, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  if (opts.dryRun) {
+    ctx.result({ models: rows });
+    return;
+  }
+  if (now) {
+    ctx.log('');
+    ctx.log(`Your app as it is now, on each model, compared with ${ctx.c.bold(now)}:`);
+    ctx.log('');
+    const w = Math.max(5, ...rows.map((r) => r.model.length)) + 2;
+    const cell = (v: unknown, n = 8) => String(v ?? '').padStart(n);
+    ctx.log(
+      ctx.c.dim(
+        `${'model'.padEnd(w)}${cell('same')}${cell('better')}${cell('worse')}${cell('noisy')}${cell('price in/out', 15)}  result`,
+      ),
+    );
+    for (const r of rows) {
+      if (r.same === undefined) continue;
+      const price = r.price ? `$${r.price.input}/$${r.price.output}` : 'unknown';
+      const result = r.error
+        ? ctx.c.worse('not enough tested')
+        : r.blocked
+          ? ctx.c.worse('would be blocked')
+          : ctx.c.better('nothing broke');
+      ctx.log(
+        `${r.model.padEnd(w)}${cell(r.same)}${ctx.c.better(cell(r.better))}${ctx.c.worse(cell(r.worse))}${cell(r.noisy)}${cell(price, 15)}  ${result}`,
+      );
+    }
+    ctx.log('');
+    ctx.log(ctx.c.dim('price: US dollars per million tokens. See what broke: verctrl show <run> --worse'));
+    for (const r of rows) if (r.run) ctx.log(ctx.c.dim(`  ${r.model}: ${r.run}`));
+  }
+  for (const r of rows) if (r.error) ctx.log(ctx.c.worse(`${r.model}: ${r.error}`));
+  ctx.result({ baseline: now || null, models: rows });
+  if (rows.every((r) => r.error)) ctx.exit(ExitCode.Infrastructure);
+}
+
 function firstError(cmp: Comparison): string {
   for (const s of cmp.scenarios) for (const e of Object.values(s.episodes)) if (e?.error) return e.error;
   return 'unknown';
@@ -582,7 +822,7 @@ function dryRun(
   const judgeCalls = a.judge ? Math.round(n * runsPer * a.rules.filter((r) => r.kind === 'judge').length) : 0;
   const inTok = Math.ceil(a.candidate.system.length / 4) + 800;
   const cost = (p: Provider, m: string, calls: number, input: number, output: number) => {
-    const price = priceFor(p, m);
+    const price = priceFor(p, m) ?? assumedPrice(p, m);
     return price ? (calls * (input * price.input + output * price.output)) / 1e6 : null;
   };
   const parts = [
@@ -634,6 +874,7 @@ export async function showCommand(
       `${ctx.c.worse('✕')} ${ctx.c.bold(e.scenario_id)}  broke ${e.rules_broken.join(', ')}${e.low_confidence ? ctx.c.dim(' (low confidence)') : ''}`,
     );
     ctx.log(`  ${e.what_happened}`);
+    ctx.log(ctx.c.dim(`  keep it as a permanent test: verctrl incident add ${e.scenario_id}`));
     for (const [label, turns] of [
       ['before', e.before],
       ['after', e.after],

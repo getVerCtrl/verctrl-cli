@@ -3,9 +3,12 @@ import { canonicalYaml, type ModelRef, type Provider, sha256Hex } from '@verctrl
 import type { z } from 'zod';
 import type { CacheStore } from './cache.js';
 import {
+  assumedPrice,
   DEFAULT_ROLE_MODELS,
   DEFAULT_SIM_MODELS,
   hasCredentials,
+  hostAllowed,
+  hostHelp,
   type Price,
   priceFor,
   ROLE_MODEL_ENV,
@@ -63,6 +66,10 @@ export interface LlmClientOptions {
   budgetUsd?: number;
   providers?: Partial<Record<Provider, ProviderClient>>;
   onCall?: (record: CallRecord) => void;
+  /** Count a model with no known price at a cautious one, so the budget holds. Still reported as unpriced. */
+  assumePrices?: boolean;
+  /** Refuse an address that is neither a well-known service nor allowed by VERCTRL_ALLOW_HOST. */
+  guardHosts?: boolean;
 }
 
 export interface LlmStats {
@@ -158,6 +165,8 @@ export class LlmClient {
       // Our own SDK clients only: injected providers (an org's own key, tests) carry their credentials.
       if (!this.opts.providers?.[req.provider] && !hasCredentials(req.provider))
         throw new MissingCredentialsError(req.provider, purpose);
+      if (this.opts.guardHosts && req.base_url && !hostAllowed(req.base_url))
+        throw new Error(hostHelp(req.base_url));
       pending = provider.complete(req);
       this.inflight.set(hash, pending);
     }
@@ -217,7 +226,9 @@ export class LlmClient {
     latency: number,
   ) {
     const price = priceFor(req.provider, req.model);
-    const cost = cached || !price ? 0 : callCost(res.usage, price);
+    const rate =
+      price ?? (this.opts.assumePrices ? assumedPrice(req.provider, req.model, req.base_url) : null);
+    const cost = cached || !rate ? 0 : callCost(res.usage, rate);
     const s = this.stats;
     const mine = usageScope.getStore();
     if (mine) {

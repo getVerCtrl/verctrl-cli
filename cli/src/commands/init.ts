@@ -2,11 +2,14 @@ import { existsSync } from 'node:fs';
 import { appendFile, readFile } from 'node:fs/promises';
 import { stringify } from 'yaml';
 import type { Ctx } from '../context.js';
+import { type FoundModel, modelEnvInSource } from '../models.js';
 import { loadRules, type Repo, writeFileEnsured } from '../repo.js';
+import { appCode, type CodeFile, isAppFile, isSideFile, modelFiles } from '../scan.js';
 import { parseToolFile, workingTree } from '../snapshot.js';
-import { findInSource, isSourceFile } from '../source-values.js';
+import { findInSource } from '../source-values.js';
 import { commitSnapshot } from './snapshot.js';
 
+const SHARED_LINE = '!.verctrl/scenarios/scenarios.jsonl';
 const GITIGNORE = ['.verctrl/scenarios/', '.verctrl/blobs/', '.verctrl/cache/', '.verctrl/runs/'];
 
 interface Detected {
@@ -20,8 +23,12 @@ interface Detected {
   traces?: { format: 'otel' | 'langfuse' | 'langsmith' | 'chat'; path: string };
   todo: string[];
   mcp: string[];
-  /** A model name written in the code, when there is one. */
-  model?: { name: string; file: string; line: number };
+  /** The app's main model, when the code names one. */
+  model?: FoundModel & { file: string; nth: number };
+  /** An environment variable the code reads its model from, with no default. */
+  modelEnv?: string;
+  /** Every source file that decides which model is used. */
+  code: string[];
   /** Where in the code the prompt and tools were found (for the log). */
   inCode: { prompt: boolean; tools: boolean };
 }
@@ -31,11 +38,11 @@ export async function detect(repo: Repo): Promise<Detected> {
   const src = workingTree(repo);
   const todo: string[] = [];
   const all = await src.list('**/*');
-  const visible = all.filter(
-    (f) =>
-      !f.startsWith('.verctrl/') &&
-      !/(^|\/)(dist|build|coverage|\.next|vendor|test|tests|__tests__|fixtures)\//.test(f),
-  );
+  // Examples, samples and scripts are not the app, unless there is nothing else.
+  let code: CodeFile[] = await appCode(src, all);
+  const side = !modelFiles(code).length;
+  if (side) code = [...code, ...(await appCode(src, all, true))];
+  const visible = all.filter((f) => isAppFile(f) && (side || !isSideFile(f)));
 
   const prompt = visible.filter(
     (f) =>
@@ -64,29 +71,20 @@ export async function detect(repo: Repo): Promise<Detected> {
     'Cargo.lock',
   ].find((f) => existsSync(repo.path(f)));
 
-  let provider: Detected['provider'] = 'anthropic';
+  let provider = 'anthropic' as Detected['provider'];
   let runtime: Detected['runtime'] = 'anthropic-tools';
   const manifests = `${(await src.read('package.json')) ?? ''}\n${(await src.read('requirements.txt')) ?? ''}\n${(await src.read('pyproject.toml')) ?? ''}`;
   const hasAnthropic = /@anthropic-ai\/sdk|["'\s]anthropic["'\s=>]/.test(manifests);
   const hasOpenai = /["'\s]openai["'\s=>@]/.test(manifests);
   const hasServer = /"(express|fastify|hono|koa)"|"agent:serve"|flask|fastapi|uvicorn/.test(manifests);
-  if (hasOpenai && !hasAnthropic) {
-    provider = 'openai';
-    runtime = 'openai-chat';
-  }
-  if (hasServer) {
-    runtime = 'http';
-    todo.push(
-      'runtime.start and runtime.turn_url: the command that starts your agent server and its turn endpoint (see docs/CLI.md, http runtime)',
-    );
-  }
+  const hasGoogle = /@google\/gen|google-genai|google-generativeai|@ai-sdk\/google/.test(manifests);
+  if (!hasAnthropic && hasOpenai) provider = 'openai';
+  else if (!hasAnthropic && hasGoogle) provider = 'google';
   // Most agents keep the prompt and the tool list in code: read them where they are (path#name).
-  const code: { path: string; text: string }[] = [];
-  for (const f of visible.filter(isSourceFile).slice(0, 400)) {
-    const text = await src.read(f);
-    if (text && text.length < 400_000) code.push({ path: f, text });
-  }
-  const found = findInSource(code);
+  // A prompt in a file that talks to a model comes before one that only looks like a prompt.
+  const talking = code.filter((f) => f.ai || f.models.length);
+  const found = findInSource(talking.length ? talking : code);
+  if (!found.prompts.length && talking.length) found.prompts = findInSource(code).prompts;
   const inCode = { prompt: false, tools: false };
   if (!prompt.length && found.prompts.length) {
     // The longest one is the system prompt; others (if any) are listed for the developer to add.
@@ -105,13 +103,66 @@ export async function detect(repo: Repo): Promise<Detected> {
     tools.push(...found.tools.map((t) => t.ref));
     inCode.tools = true;
   }
+
+  const promptFile = prompt[0]?.includes('#') ? prompt[0].split('#')[0] : undefined;
+  const files = modelFiles(code, promptFile);
+  const first = files.find((f) => f.models.length);
+  let model: Detected['model'];
+  let modelEnv: string | undefined;
+  if (first) {
+    // The model called closest to the prompt is the one that answers with it.
+    const at = promptFile === first.path ? promptPosition(first.text, prompt[0] as string) : 0;
+    const ranked = first.models.map((m, i) => ({ m, i, d: Math.abs(m.at - at) }));
+    const best = (at ? [...ranked].sort((a, b) => a.d - b.d) : ranked)[0] as (typeof ranked)[number];
+    model = { ...best.m, file: first.path, nth: best.i + 1 };
+    provider = best.m.provider as Detected['provider'];
+  } else
+    for (const f of files) {
+      modelEnv ??= modelEnvInSource(f.text, f.path) ?? undefined;
+    }
+  if (provider !== 'anthropic') runtime = 'openai-chat';
+  if (existsSync(repo.path('pnpm-workspace.yaml')) || /"workspaces"\s*:/.test(manifests))
+    todo.unshift(
+      'this is the top of a repository with several packages: if your AI app is one of them, delete this .verctrl folder and run verctrl init inside its folder',
+    );
+  const names = [...new Set(files.flatMap((f) => f.models.map((m) => m.name)))];
+  if (model && names.length > 1)
+    todo.push(
+      `components.model: your code names ${names.length} models (${names.join(', ')}). All are tracked; ${model.name} is rehearsed as the main one. Change components.model.from if another one answers your users`,
+    );
+  if (provider === 'openai-compatible' && !model?.base_url)
+    todo.push(
+      `components.model.base_url: the address of the service that runs ${model?.name ?? 'your model'}`,
+    );
+
+  // Tools written as function calls (tool({…}), @tool) only exist when the app runs.
+  const liveTools =
+    !tools.length &&
+    code.some(
+      (f) =>
+        f.ai &&
+        /\btool\(\s*[{(]|@(?:\w+\.)?(?:function_)?tool\b|DynamicStructuredTool|function_declarations|functionDeclarations/.test(
+          f.text,
+        ),
+    );
+  const readable = prompt.length > 0 && !!(model || modelEnv) && tools.length > 0;
+  if (/"agent:serve"/.test(manifests) || (hasServer && !readable)) {
+    runtime = 'http';
+    todo.push(
+      'runtime.start and runtime.turn_url: the command that starts your agent server and its turn endpoint (see docs/CLI.md, http runtime)',
+    );
+  }
   if (!prompt.length)
     todo.push(
       'components.prompt: the system prompt, as a file (prompts/system.md) or a constant in your code (src/agent.ts#SYSTEM_PROMPT)',
     );
-  if (!tools.length)
+  if (liveTools)
     todo.push(
-      'components.tools: your tool definitions, as JSON files or a constant in your code (src/agent.ts#tools)',
+      'components.tools: your tools are made by function calls in your code, which verCtrl cannot read without running it. Write their definitions as JSON files (tools/*.json), or use the http runtime, which runs your own code (see docs/CLI.md)',
+    );
+  else if (!tools.length)
+    todo.push(
+      'components.tools: your tool definitions, as JSON files or a constant in your code (src/agent.ts#tools), if it uses any',
     );
   if (mcp.length)
     todo.push(
@@ -149,8 +200,29 @@ export async function detect(repo: Repo): Promise<Detected> {
     ...(traces ? { traces } : {}),
     todo,
     mcp,
-    ...(found.model ? { model: found.model } : {}),
+    ...(model ? { model } : {}),
+    ...(modelEnv ? { modelEnv } : {}),
+    code: files.map((f) => f.path).slice(0, 40),
     inCode,
+  };
+}
+
+/** Where a prompt found in code is written, so the model call next to it can be told from the others. */
+function promptPosition(text: string, ref: string): number {
+  const name = ref.slice(ref.lastIndexOf('#') + 1);
+  // The place it is used says more than the place it is defined, so the last mention counts.
+  return Math.max(0, text.lastIndexOf(name));
+}
+
+/** How the config names the main model: where the code says it, so that a switch in the code is seen. */
+function modelConfig(d: Detected) {
+  if (!d.model) return { provider: d.provider, name_env: d.modelEnv ?? 'AGENT_MODEL', params: {} };
+  return {
+    provider: d.provider,
+    from: d.model.file,
+    ...(d.model.nth > 1 ? { nth: d.model.nth } : {}),
+    ...(d.model.base_url ? { base_url: d.model.base_url } : {}),
+    params: {},
   };
 }
 
@@ -182,20 +254,23 @@ export async function initCommand(
             }
           : { kind: d.runtime },
       components: {
-        model: d.model
-          ? { provider: d.provider, name: d.model.name, params: {} }
-          : { provider: d.provider, name_env: 'AGENT_MODEL', params: {} },
+        model: modelConfig(d),
         prompt: d.prompt,
         tools: d.tools,
         knowledge: d.knowledge,
         context: d.context,
         config: {},
         ...(d.deps ? { deps: d.deps } : {}),
+        ...(d.code.length ? { code: d.code } : {}),
       },
       ...(d.traces ? { traces: d.traces } : {}),
       world: { twins: {}, sandbox: {}, generated_fallback: true },
       eval: { episodes: 200, noise: 'full', gate: 'no-regressions', budget_usd: 5 },
-      scenarios: { commit: false },
+      scenarios: {
+        commit:
+          existsSync(repo.path('.gitignore')) &&
+          (await readFile(repo.path('.gitignore'), 'utf8')).includes(SHARED_LINE),
+      },
     };
     const header = [
       '# verCtrl manifest (human-edited). Docs: https://verctrl.com/docs/cli',
@@ -215,7 +290,11 @@ export async function initCommand(
     );
     const gi = repo.path('.gitignore');
     const existing = existsSync(gi) ? await readFile(gi, 'utf8') : '';
-    const missing = GITIGNORE.filter((l) => !existing.split('\n').includes(l));
+    // `verctrl ci` replaced the scenarios line to share scenarios.jsonl.
+    const shared = existing.includes(SHARED_LINE);
+    const missing = GITIGNORE.filter(
+      (l) => !existing.split('\n').includes(l) && !(shared && l === '.verctrl/scenarios/'),
+    );
     if (missing.length)
       await appendFile(
         gi,
@@ -223,8 +302,9 @@ export async function initCommand(
       );
     ctx.log(`${ctx.c.bold('Wrote .verctrl/config.yaml')} for agent "${agent}"`);
     ctx.log(
-      `  runtime ${d.runtime}, model ${d.provider}/${d.model ? `${d.model.name} (from ${d.model.file}:${d.model.line})` : 'name from $AGENT_MODEL'}`,
+      `  runtime ${d.runtime}, model ${d.provider}/${d.model ? `${d.model.name} (from ${d.model.file}:${d.model.line}${d.model.env ? `, or $${d.model.env}` : ''})` : `name from $${d.modelEnv ?? 'AGENT_MODEL'}`}`,
     );
+    if (d.code.length) ctx.log(`  code that chooses a model: ${d.code.join(', ')}`);
     ctx.log(
       `  prompt ${d.prompt.length ? `${d.prompt.join(', ')}${d.inCode.prompt ? ' (read from your code)' : ''}` : ctx.c.worse('not found')}`,
     );

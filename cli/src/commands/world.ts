@@ -190,6 +190,11 @@ export async function worldBuild(
     const s = buildScenario(t, { incident: true });
     if (s) scenarios.push(s);
   }
+  // No recorded chats here: made-up customers, or situations a teammate shared, cannot be rebuilt. Keep them.
+  if (!opts.madeUp && !traces.length) {
+    const rebuilt = new Set(scenarios.map((s) => s.id));
+    scenarios.push(...(await loadScenarios(repo)).filter((s) => !rebuilt.has(s.id)));
+  }
   scenarios.sort((a, b) => a.id.localeCompare(b.id));
   await writeJsonl(paths(repo).scenarios, scenarios);
 
@@ -290,9 +295,20 @@ export async function incidentAdd(repo: Repo, ctx: Ctx, episodeId: string): Prom
   for (const r of runs) {
     const eps = await readJsonl<Episode>(join(runsDir, r, 'episodes.jsonl'));
     found = eps.find((e) => e.id === episodeId || e.id.startsWith(episodeId));
+    if (!found && eps.some((e) => e.scenario_id === episodeId)) {
+      // Reports name the situation: take the new version's conversation in it, where the rule broke.
+      const report = JSON.parse(await readFile(join(runsDir, r, 'report.json'), 'utf8')) as {
+        candidate: { lock: string };
+      };
+      const mine = eps.filter((e) => e.scenario_id === episodeId);
+      found = mine.find((e) => e.snapshot === report.candidate.lock) ?? mine[0];
+    }
     if (found) break;
   }
-  if (!found) throw new UsageError(`no episode ${episodeId} in .verctrl/runs`);
+  if (!found)
+    throw new UsageError(
+      `no episode or situation ${episodeId} in .verctrl/runs. verctrl show --worse lists the ones that broke`,
+    );
   const trace: Trace = {
     id: `incident:${found.id}`,
     source: 'chat',
@@ -346,6 +362,8 @@ async function madeUpWorld(
     await loadFixtureModels(repo);
   }
   const client = new LlmClient({
+    assumePrices: true,
+    guardHosts: true,
     cache: fsCache(repo.path('.verctrl', 'cache', 'llm')),
     budgetUsd: opts.budget ?? Math.min(2, config.eval.budget_usd),
   });

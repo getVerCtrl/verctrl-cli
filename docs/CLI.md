@@ -13,9 +13,10 @@ Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCT
 
 | Command | What it does |
 |---|---|
-| `init [--force] [--name]` | Detects prompts (`*.prompt.md`, `prompts/`, `system.md`), tool schemas (Anthropic or OpenAI JSON under `tools/`), MCP configs, the model provider, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Succeeds on any repo. |
-| `commit [-m msg]` | Re-reads the components, writes `agent.lock` and stores every file in the local blob store. With `-m` inside git, also makes a git commit of the lockfiles, config and component files, and of nothing else you have staged. |
-| `status` | What changed since the last snapshot, in plain words. |
+| `init [--force] [--name]` | Detects every model your code names (TypeScript, JavaScript, Python), prompts (`*.prompt.md`, `prompts/`, `system.md`, or in code), tool schemas (Anthropic or OpenAI JSON under `tools/`, or a plain list in code), MCP configs, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Succeeds on any repo. |
+| `commit [-m msg]` | Re-reads the components, writes `agent.lock` and stores every file in the local blob store. With `-m` inside git, also makes a git commit of the lockfiles, config, component files and the files `init` and `ci` wrote, and of nothing else you have staged. |
+| `status` | What changed since the last snapshot, in plain words: the model, prompt, tools, knowledge, policies, rules, and any tracked source file. |
+| `log [--models] [-n N]` | Every version of your app, from the git history of `agent.lock` and the snapshots on this machine: its model, what changed, who changed it (co-authors included), and its last rehearsal here. `--models` shows only the versions that changed a model. |
 | `branch <name>` | `git checkout -b <name>`. |
 | `diff <a>...<b>` / `diff <a> [b]` | Structural diff of two snapshots (git refs or snapshot hashes, 5+ characters), the change types, and the world diff when both have a `world.lock`. `b` defaults to the working tree. |
 | `explain <ref>` | Plain-English description of a snapshot, or of the world (`explain w-3`). |
@@ -29,8 +30,10 @@ Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCT
 | `rules add "<text>"` | Compiles a plain-English rule: a deterministic template when one fits, otherwise a judge with generated examples (`--confirm` to confirm them). Several quoted sentences add several rules. `--library <domain>` (`support`, `commerce`, `booking`, `leads`, `writing`, `documents`, `health`, `education`, `travel`, `internal` or `all`) adds starter rules. |
 | `rules test <id> [-n 50]` | Scores one rule over real recorded conversations, so you can read its failures (real problems or false positives) before relying on it. |
 | `eval` | Rehearses the working tree against the baseline in the pinned world. See below. |
+| `compare <models...>` | Rehearses your app as it is now on other models, one after the other, and prints one line for each: same, better, worse, price. Nothing in your code changes. Takes `--episodes`, `--seed`, `--noise`, `--budget` (for each model), `--concurrency` and `--dry-run`. |
+| `ci github` / `ci gitlab` | Writes the merge check, turns on `scenarios.commit`, and lets git see `.verctrl/scenarios/scenarios.jsonl` (the masked situations) and nothing else in that folder. |
 | `show [run] [--worse]` | A run's report; `--worse` prints every worse episode before and after. |
-| `incident add <episode-id>` | Turns an episode into a permanent scenario (run `world build` after). |
+| `incident add <id>` | Keeps a failure as a permanent test: the situation id (`s-…`) that reports show, or an episode id. Run `world build` after. |
 | `login`, `logout`, `whoami` | Cloud: device-flow login; the token is kept in the OS keychain, else `~/.config/verctrl/credentials.json` (0600). `VERCTRL_TOKEN` (a project API key) wins in CI. |
 | `push [run] [--world] [--share] [--project]` | Cloud: uploads a run (and the two snapshots; with `--world` also world.lock, rules and the masked scenarios) for a hosted report. In GitHub Actions or GitLab CI it sends the commit and pull or merge request, so Team posts the checks. |
 | `rules pull` | Cloud (Team): writes the rules an admin approved to `.verctrl/rules.yaml`. |
@@ -43,6 +46,7 @@ Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCT
 ```
 verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sample|off]
              [--gate no-regressions|no-required-failures|report-only] [--budget USD]
+             [--model <provider/name>]
              [--concurrency N] [--dry-run] [--ci] [--push]
 ```
 
@@ -50,6 +54,11 @@ verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sam
   (`GITHUB_BASE_REF`, `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `VERCTRL_DEFAULT_BRANCH`, `CI_DEFAULT_BRANCH`),
   else `origin/HEAD`, `main` or `master`. When none is found, or the clone is too shallow, it exits 2 and
   asks for `--baseline`. Outside git, the last snapshot. **Candidate:** the working tree.
+- **Model:** when the model comes from an environment variable, the old version runs on the one its `agent.lock`
+  recorded, not on what is set today. With `--ci` the new version does too, so commit with `verctrl commit` after a
+  switch. When the models in the code are newer than `agent.lock`, the default written there is used and the report
+  says so. `--model` tries another model in place of yours; without `--baseline`, it is compared with your working
+  copy on its own model.
 - **Runs:** baseline twice (B1, B2), candidate once (C1), and the candidate again (C2) when C1 differs
   from the baseline on any rule. Baseline episodes are cached by everything that shapes them (snapshot,
   scenario, twins, simulator models, run settings, seed and run), so they are paid for once; with the `http`
@@ -62,13 +71,18 @@ verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sam
   confidence, is shown and never blocks on its own. With made-up customers every tool result is
   generated and both versions get the same ones, so there a failure on both runs of the new version and
   neither run of the old one does block.
-- **Budget:** stops cleanly at `budget_usd` and reports partial results, exit 3. A model without a known
-  price cannot be counted: the run warns and the report says so. With `--ci --budget <usd>` it exits 2 until
-  `VERCTRL_PRICES` has its price.
+- **Budget:** stops cleanly at `budget_usd` and reports partial results, exit 3. A model that
+  is too new for the price list is counted at the highest known price of its line, else of its provider, and the
+  run says so. When nothing comparable is known (most `openai-compatible` services), it cannot be counted: the run
+  warns and the report says so, and with `--ci --budget <usd>` it exits 2 until `VERCTRL_PRICES` has its price. A
+  model on localhost is free.
 - **Errors:** if more than 5 percent of scenarios error (a provider down, missing credentials) or are
   unverified (a tool call nothing could answer), exit 3: such a run never passes the gate.
 - **Missing judge or simulator credentials:** the run continues without them and the report lists the
   limitation (judge rules not applicable; conversations end where the agent leaves the recorded path).
+- **Model addresses:** a model address (`base_url`) that is neither this machine nor a well-known service is refused
+  until you allow its host in your shell, `VERCTRL_ALLOW_HOST=models.example.com`: a project's files must not be able
+  to send your chats and your key elsewhere. A `.env` file cannot allow one.
 - **Network:** default-deny for the whole run except the model providers, declared sandbox URLs and,
   for the `http` runtime, localhost.
 - **Output:** terminal report, plus `.verctrl/runs/<run-id>/report.json`, `report.html`,
@@ -79,11 +93,22 @@ verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sam
 ## Runtimes
 
 `anthropic-tools` and `openai-chat`: verCtrl runs the tool loop itself from the snapshot's prompt,
-tools and model. The model comes from `components.model` (`name`, or `name_env`).
+tools and model. The model comes from `components.model`: `name` pins one; `name_env` reads an environment
+variable; `from: src/agent.ts` reads the model written in that file (`nth: 2` for the second one there), and the
+variable that overrides it when the code reads one. When that file no longer names a model, or it is not clear which
+one is the main one, `eval` exits 2 and says what to set: it never guesses. A model of Anthropic, OpenAI or Google goes to its own
+provider whatever `provider` says, unless `base_url` is set.
+
+`components.code` lists the source files that choose a model. `commit` adds new ones; `!path` leaves one out. They are part of `agent.lock` and of a checkout. The
+built-in runtimes do not run them: a report says when such a change was not tested.
 
 `http`: verCtrl starts your agent server (`runtime.start`, with `$PORT` set) and POSTs each turn to
 `runtime.turn_url`. The baseline runs from a `git worktree` of the baseline ref on a second port, so the
-baseline must be a git ref, not a stored snapshot.
+baseline must be a git ref, not a stored snapshot. It gets a copy of the packages installed
+in your working copy (`node_modules`, `.venv`), never the folders themselves, and the values of your `.env`. Packages of
+your own repository come from the old version. When your dependency lockfile changed and `runtime.start` does not
+install packages, that change was not tested, and the report says so. Anything else git ignores, such as a build folder,
+must be made by `runtime.start`. An answer without `messages` or `tool_calls` is an error, never a pass.
 
 ```json
 POST turn_url
@@ -153,7 +178,7 @@ packages, nothing else on the machine.
 Model ids are never hardcoded: the agent's comes from `components.model`; the judge, customer
 simulator and generated-twin models from `eval.judge` / `eval.counterparty`, then `VERCTRL_JUDGE_MODEL` /
 `VERCTRL_SIM_MODEL`, then the defaults in `oss/llm/src/defaults.ts`. Prices for cost accounting live in
-the same file; add your own with `VERCTRL_PRICES='{"openai/my-model":{"input":1,"output":4}}'`.
+the same file, from each provider's own price page; add your own with `VERCTRL_PRICES='{"openai/my-model":{"input":1,"output":4}}'`.
 `VERCTRL_LLM_MODE=replay` forbids live calls (CI on recorded responses).
 
 Provider `fixture` runs the simulated models in `.verctrl/fixture-models.mjs` (demos and tests only; the

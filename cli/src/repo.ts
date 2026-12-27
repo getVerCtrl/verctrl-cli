@@ -36,6 +36,16 @@ export async function findRepo(cwd = process.cwd()): Promise<Repo> {
   return { root, git: isGit, dir: join(root, '.verctrl'), path: (...p) => join(root, ...p) };
 }
 
+const MANIFESTS = ['package.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'Gemfile'];
+
+/** Where `verctrl init` sets up: the app in this folder when it is one, even inside a larger repository. */
+export async function initRepo(cwd = process.cwd()): Promise<Repo> {
+  const here = resolve(cwd);
+  const repo = await findRepo(here);
+  if (repo.root === here || !MANIFESTS.some((f) => existsSync(join(here, f)))) return repo;
+  return { ...repo, root: here, dir: join(here, '.verctrl'), path: (...p) => join(here, ...p) };
+}
+
 export async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await run('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 });
   return stdout.trim();

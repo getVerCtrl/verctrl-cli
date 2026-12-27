@@ -279,6 +279,16 @@ export class HttpAgent implements AgentRuntime {
               tools,
               tool_endpoint: this.toolEndpoint || null,
             });
+            // An answer verCtrl cannot read is not a quiet assistant: rules would pass on nothing.
+            const readable =
+              Array.isArray(reply.tool_calls) ||
+              reply.done === true ||
+              (Array.isArray(reply.messages) &&
+                (!reply.messages.length || reply.messages.some((m) => m?.role && 'content' in m)));
+            if (!readable)
+              throw new Error(
+                `the agent server's answer has no messages: expected {"messages": [{"role": "assistant", "content": "…"}]}, got ${JSON.stringify(reply).slice(0, 200)}`,
+              );
             for (const m of reply.messages ?? []) {
               messages.push(m);
               if (m.role === 'assistant' && m.content)

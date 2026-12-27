@@ -52,15 +52,30 @@ No recorded conversations yet? Rehearse with made-up customers:
 npx verctrl world build --made-up 100 --about "Answers order and refund questions for an online shop"
 ```
 
-Set your model provider's key first: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`.
+Set your model provider's key first, in your shell or the project's `.env`: `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY` or `GEMINI_API_KEY`.
 `npx verctrl eval --dry-run` shows the number of model calls and the estimated cost before you spend
 anything.
+
+## Track every model, and try the next one
+
+The model is read from your code, so changing one word in one file shows up as a change:
+
+```sh
+npx verctrl log --models               # every model your app has used: when, who changed it, how it did
+npx verctrl compare <model> <model>    # your app on other models: same, better, worse and price
+npx verctrl rollback                   # back to the version before
+```
+
+Guide: https://verctrl.com/docs/models
 
 ## In CI
 
 ```sh
-npx --yes verctrl eval --ci
+npx verctrl ci github    # or gitlab: writes the check and shares your masked situations with it
 ```
+
+Any other CI: `npx --yes verctrl eval --ci`.
 
 Exit codes: `0` pass, `1` blocked, `2` usage error, `3` infrastructure error. Recipes for GitHub Actions
 and GitLab CI: https://verctrl.com/docs/ci

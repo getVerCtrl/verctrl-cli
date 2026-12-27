@@ -160,6 +160,18 @@ npx verctrl eval
 
 Model calls are cached, so running the same thing again costs nothing. `--budget 5` stops a run at $5.
 
+### Track every model, and try the next one
+
+The model is read from your code, so changing one word in one file shows up as a change:
+
+```sh
+npx verctrl log --models               # every model your app has used: when, who changed it, how it did
+npx verctrl compare <model> <model>    # your app on other models: same, better, worse and price
+npx verctrl rollback                   # back to the version before
+```
+
+[Track and switch AI models →](https://verctrl.com/docs/models)
+
 ### Works with your stack
 
 | Your agent | How verCtrl runs it |
@@ -190,7 +202,8 @@ Need a starting point? There are ready-made libraries for `support`, `commerce`,
 
 ## Block bad changes in CI
 
-With GitHub Actions, no account needed:
+With GitHub Actions, no account needed. `npx verctrl ci github` (or `gitlab`) writes this file for you and adds
+your masked situations to the project, because the check needs them:
 
 ```yaml
 # .github/workflows/verctrl.yml
@@ -225,11 +238,14 @@ everything else, `npx verctrl eval --ci` is enough. [CI recipes →](https://ver
 |---|---|
 | `init` | Finds your agent and creates `agent.lock` |
 | `status` · `diff` · `explain` | What changed, in plain words |
+| `log` | Every version: its model, what changed, who changed it, how it did |
 | `commit` · `checkout` · `rollback` | Save a version, or go back to one |
 | `traces import` | Import and mask real conversations |
 | `world build` · `world status` | Build and inspect the simulated world |
 | `rules add` · `rules list` · `rules test` | Write rules and try them on past conversations |
 | `eval` | Compare your working copy with the baseline |
+| `compare` | Your app as it is now, on other models |
+| `ci` | Add the merge check to your project |
 | `show --worse` | Every broken conversation, before and after |
 | `incident add` | Keep a failure as a permanent test |
 
@@ -242,7 +258,7 @@ Every command takes `--json`. [Full reference →](docs/CLI.md)
 - **Personal data is masked on import**, before anything is stored: emails, phone numbers, card numbers,
   IBANs, government IDs and, where they can be detected, names, dates of birth and postal addresses.
 - **The network is closed during a run**, except for your model provider and the sandboxes you declare.
-- **Conversations stay out of git** by default.
+- **Conversations stay out of git** by default. `verctrl ci` adds the masked situations, and tells you so.
 
 Masked conversations do go to the model provider you choose, because that is what runs your agent.
 [More on security →](https://verctrl.com/docs/security)
