@@ -1,4 +1,5 @@
 import type { Provider } from '@verctrl/core';
+import { serviceAt, serviceNamed } from '@verctrl/llm';
 
 /**
  * Finds the AI models an app uses, by reading its source code. Static only: the code is never run.
@@ -44,15 +45,14 @@ const CALLS: Record<string, Provider> = {
   deepseek: 'openai-compatible',
   gateway: 'openai-compatible',
   togetherai: 'openai-compatible',
-};
-/** Where a named service answers, when the code does not say. */
-const ENDPOINTS: Record<string, string> = {
-  openrouter: 'https://openrouter.ai/api/v1',
-  groq: 'https://api.groq.com/openai/v1',
-  mistral: 'https://api.mistral.ai/v1',
-  xai: 'https://api.x.ai/v1',
-  deepseek: 'https://api.deepseek.com',
-  togetherai: 'https://api.together.xyz/v1',
+  fireworks: 'openai-compatible',
+  cerebras: 'openai-compatible',
+  perplexity: 'openai-compatible',
+  cohere: 'openai-compatible',
+  moonshotai: 'openai-compatible',
+  huggingface: 'openai-compatible',
+  ollama: 'openai-compatible',
+  lmstudio: 'openai-compatible',
 };
 /** Frameworks that write the provider in front of the name: `openai:…` (LangChain, Pydantic AI), `gemini/…` (LiteLLM). */
 const PREFIXES: Record<string, Provider> = {
@@ -86,12 +86,13 @@ const PREFIXES: Record<string, Provider> = {
   fireworks: 'openai-compatible',
   fireworks_ai: 'openai-compatible',
   cohere: 'openai-compatible',
-};
-const SERVICE: Record<string, string> = {
-  mistralai: 'mistral',
-  grok: 'xai',
-  together: 'togetherai',
-  together_ai: 'togetherai',
+  cerebras: 'openai-compatible',
+  perplexity: 'openai-compatible',
+  moonshot: 'openai-compatible',
+  huggingface: 'openai-compatible',
+  nvidia_nim: 'openai-compatible',
+  vercel: 'openai-compatible',
+  lm_studio: 'openai-compatible',
 };
 const LITELLM = /\b(litellm|LiteLlm|crewai)\b/;
 
@@ -296,7 +297,7 @@ export function modelsInSource(source: string, path: string): FoundModel[] {
     let provider: Provider = viaCall ?? family ?? 'openai-compatible';
     if (provider === 'openai' && base) provider = 'openai-compatible';
     const service = split?.prefix.slice(0, -1) ?? call ?? '';
-    const url = base ?? ENDPOINTS[SERVICE[service] ?? service];
+    const url = base ?? serviceNamed(service)?.url;
     out.push({
       name,
       provider,
@@ -320,11 +321,44 @@ export function modelEnvInSource(source: string, path: string): string | null {
   return null;
 }
 
-/** `provider/name`, or a bare name whose family says the provider. */
-export function parseModelArg(arg: string, configured: Provider): { provider: Provider; name: string } {
-  const m = /^(anthropic|openai|google|openai-compatible|fixture)\/(.+)$/.exec(arg);
-  if (m) return { provider: m[1] as Provider, name: m[2] as string };
+export interface PickedModel {
+  provider: Provider;
+  name: string;
+  /** Where it answers, when the name says so. */
+  base_url?: string;
+}
+
+/** Open models that carry the name of a company whose own service does not run them. */
+const OPEN = /(^|\/)(gpt-oss|gemma)/i;
+
+/**
+ * A model named on the command line: `provider/name`, `service/name` (groq/…, openrouter/…, ollama/…), or a bare name
+ * whose family says where it runs. Null when nothing says so. `base`: where the app's own model answers.
+ */
+export function parseModelArg(arg: string, configured: Provider, base?: string): PickedModel | null {
+  const here = serviceAt(base);
+  const m = /^([\w-]+)\/(.+)$/.exec(arg);
+  const service = m && serviceNamed(m[1] as string);
+  // A router's own names carry the company: 'anthropic/claude-…' is a model of the router.
+  if (m && here?.many)
+    return {
+      provider: 'openai-compatible',
+      name: service?.url === here.url ? (m[2] as string) : arg,
+      base_url: here.url,
+    };
+  if (m && !(here && OPEN.test(arg))) {
+    if (/^(anthropic|openai|google|openai-compatible|fixture)$/.test(m[1] as string))
+      return { provider: m[1] as Provider, name: m[2] as string };
+    if (service) return { provider: 'openai-compatible', name: m[2] as string, base_url: service.url };
+  }
+  const own = providerOf(arg);
+  if (configured === 'openai-compatible') {
+    // A well-known service runs none of the big three's own models. A server of your own may pass them on.
+    const elsewhere = here && own && own !== 'openai-compatible' && !OPEN.test(arg);
+    return elsewhere ? { provider: own, name: arg } : { provider: configured, name: arg };
+  }
+  if (own === 'openai-compatible' || OPEN.test(arg))
+    return configured === 'fixture' ? { provider: own ?? configured, name: arg } : null;
   // The demo's simulated models are no home for a real one.
-  const from = configured === 'fixture' ? (providerOf(arg) ?? configured) : configured;
-  return { provider: providerFor(arg, from), name: arg };
+  return { provider: own ?? configured, name: arg };
 }

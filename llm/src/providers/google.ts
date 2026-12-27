@@ -1,5 +1,6 @@
 import { type Content, GoogleGenAI, type Part, ThinkingLevel } from '@google/genai';
 import type { LlmRequest, LlmResponse, ProviderClient } from '../types.js';
+import { isOwnRole, outputLimit } from './own-roles.js';
 
 /**
  * Google Gemini API via @google/genai.
@@ -12,7 +13,6 @@ import type { LlmRequest, LlmResponse, ProviderClient } from '../types.js';
  * short conversation and answer in JSON, and full thinking made them most of a rehearsal's cost.
  * The app under test keeps its own settings; `params.thinking_level` overrides either way.
  */
-const OWN_ROLES = new Set(['judge', 'counterparty', 'generated_twin', 'made_up_customers']);
 const LEVELS: Record<string, ThinkingLevel> = {
   minimal: ThinkingLevel.MINIMAL,
   low: ThinkingLevel.LOW,
@@ -23,7 +23,7 @@ const LEVELS: Record<string, ThinkingLevel> = {
 export function thinkingLevelFor(req: Pick<LlmRequest, 'purpose' | 'params'>): ThinkingLevel | undefined {
   const set = req.params?.thinking_level;
   if (typeof set === 'string' && LEVELS[set]) return LEVELS[set];
-  return req.purpose && OWN_ROLES.has(req.purpose) ? ThinkingLevel.LOW : undefined;
+  return isOwnRole(req) ? ThinkingLevel.LOW : undefined;
 }
 
 export function googleProvider(
@@ -75,7 +75,7 @@ export function googleProvider(
         config: {
           ...(req.system ? { systemInstruction: req.system } : {}),
           ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
-          ...(req.max_tokens ? { maxOutputTokens: req.max_tokens } : {}),
+          ...(req.max_tokens ? { maxOutputTokens: outputLimit(req) } : {}),
           ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
           ...(req.tools?.length
             ? {

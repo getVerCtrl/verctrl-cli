@@ -9,6 +9,7 @@ import { logCommand } from './commands/log.js';
 import { rulesAdd, rulesList, rulesTest } from './commands/rules.js';
 import {
   branchCommand,
+  buildWorking,
   checkoutCommand,
   commitSnapshot,
   diffCommand,
@@ -68,7 +69,11 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     const r = await repo();
     const cfg = await loadConfig(r);
     try {
-      const m = resolveModel(cfg.eval.judge, 'judge', cfg.components.model.provider);
+      const { built } = await buildWorking(r);
+      const m = resolveModel(cfg.eval.judge, 'judge', built.lock.model.provider, process.env, {
+        model: built.lock.model.name,
+        ...(built.baseUrl ? { base_url: built.baseUrl } : {}),
+      });
       if (m.provider === 'fixture') {
         const { loadFixtureModels } = await import('./commands/eval.js');
         await loadFixtureModels(r);

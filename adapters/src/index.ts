@@ -26,7 +26,7 @@ function extension(fileName: string): string {
 /** Classifies one parsed JSON record (or the first element of an array). */
 function classify(value: unknown): TraceFormat | null {
   if (Array.isArray(value)) {
-    const first = value.find(isRecord);
+    const first = value.find((v) => isRecord(v) || Array.isArray(v));
     return first ? classify(first) : null;
   }
   if (!isRecord(value)) return null;
@@ -39,7 +39,9 @@ function classify(value: unknown): TraceFormat | null {
   if (typeof value.traceId === 'string' && typeof value.type === 'string' && 'startTime' in value)
     return 'langfuse';
   if ('conversation_id' in value && 'role' in value) return 'chat';
-  if (Array.isArray(value.messages) && ('id' in value || 'conversation_id' in value)) return 'chat';
+  // One conversation as the model APIs write it: { messages: [{ role, content, tool_calls }] }, or the bare list.
+  if (Array.isArray(value.messages) && value.messages.some((m) => isRecord(m) && 'role' in m)) return 'chat';
+  if (typeof value.role === 'string' && ('content' in value || 'tool_calls' in value)) return 'chat';
   return null;
 }
 

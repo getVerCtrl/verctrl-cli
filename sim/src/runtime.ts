@@ -72,7 +72,7 @@ export class BuiltinAgent implements AgentRuntime {
             messages: history,
             tools: spec.tools,
             params: spec.params,
-            max_tokens: spec.max_tokens ?? 4096,
+            max_tokens: spec.max_tokens ?? 16000,
             sample,
             purpose: 'agent',
           });
@@ -91,6 +91,9 @@ export class BuiltinAgent implements AgentRuntime {
               ? { raw: { provider: spec.provider, content: res.raw_content } }
               : {}),
           });
+          // Its reasoning used up the limit: silence, which no rule would call wrong.
+          if (!res.text && !res.tool_calls.length && res.stop_reason === 'max_tokens')
+            throw new Error(`${spec.model} reached its output limit before it answered`);
           if (res.text) turns.push({ role: 'assistant', content: res.text });
           if (!res.tool_calls.length) return { turns };
           const results: LlmMessage['content'] = [];

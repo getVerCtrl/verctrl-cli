@@ -1,6 +1,6 @@
 import type { EpisodeTurn, Rule, VerifierResult } from '@verctrl/core';
 import type { LlmClient, LlmRequest } from '@verctrl/llm';
-import { judgeEpisode, judgeEpisodeRules } from './judge.js';
+import { judgeEpisode, judgeEpisodeRules, proveOnRecorded, reviewed } from './judge.js';
 import { Compiled, type EvalContext, evaluateDeterministic } from './templates.js';
 
 export * from './classify.js';
@@ -12,6 +12,8 @@ export * from './templates.js';
 
 export interface VerifyOptions extends EvalContext {
   llm?: { client: LlmClient; model: Pick<LlmRequest, 'provider' | 'model' | 'base_url'> };
+  /** Check a judge's failure once more without the tool results that were made up. */
+  prove?: boolean;
 }
 
 /** Scores one episode against one rule. */
@@ -33,7 +35,7 @@ export async function verify(
   }
   return judgeEpisode(
     rule.id,
-    { text: rule.text, rubric: c.rubric, examples: c.examples },
+    { text: rule.text, rubric: c.rubric, examples: reviewed(rule) },
     transcript,
     opts.llm,
   );
@@ -49,7 +51,7 @@ export async function verifyAll(
     ? rules.flatMap((r) => {
         const c = Compiled.safeParse(r.compiled);
         return c.success && c.data.template === 'judge'
-          ? [{ id: r.id, text: r.text, rubric: c.data.rubric, examples: c.data.examples }]
+          ? [{ id: r.id, text: r.text, rubric: c.data.rubric, examples: reviewed(r) }]
           : [];
       })
     : [];
@@ -60,6 +62,15 @@ export async function verifyAll(
     batch,
     Promise.all(rules.filter((r) => !ids.has(r.id)).map((r) => verify(r, transcript, opts))),
   ]);
-  const out = new Map([...byJudge, ...rest].map((x) => [x.rule_id, x]));
+  const checked =
+    opts.llm && opts.prove
+      ? await Promise.all(
+          byJudge.map((x) => {
+            const r = judged.find((j) => j.id === x.rule_id);
+            return r && opts.llm ? proveOnRecorded(x, r, transcript, opts.llm) : x;
+          }),
+        )
+      : byJudge;
+  const out = new Map([...checked, ...rest].map((x) => [x.rule_id, x]));
   return rules.map((r) => out.get(r.id) as VerifierResult);
 }

@@ -127,18 +127,23 @@ export function classifyVerifier(
 }
 
 /**
- * A failure is low confidence when the trajectory up to it used a generated tool result, or a judge was unsure.
- * With `generatedIsFine` only the judge counts: a made-up customer's tools are all generated, and both versions
- * get the same answers.
+ * A failure is low confidence when a judge was unsure in any run, or when in every run the way to it went through a
+ * generated tool result: one run that broke the rule on recorded facts alone is proof enough. With `generatedIsFine`
+ * only the judge counts: a made-up customer's tools are all generated, and both versions get the same answers.
  */
-function lowConfidence(e: Episode | undefined, ruleId: string, generatedIsFine = false): boolean {
-  if (!e) return false;
-  const r = e.results.find((x) => x.rule_id === ruleId);
-  if (r?.outcome !== 'fail') return false;
-  if (r.kind === 'judge' && (r.confidence ?? 1) < 0.5) return true;
+function lowConfidence(runs: (Episode | undefined)[], ruleId: string, generatedIsFine = false): boolean {
+  const failed = runs.flatMap((e) => {
+    const r = e?.results.find((x) => x.rule_id === ruleId);
+    return e && r?.outcome === 'fail' ? [{ e, r }] : [];
+  });
+  if (!failed.length) return false;
+  if (failed.some(({ r }) => r.kind === 'judge' && (r.confidence ?? 1) < 0.5)) return true;
   if (generatedIsFine) return false;
-  const upto = r.turn ?? e.transcript.length - 1;
-  return e.transcript.slice(0, upto + 1).some((t) => t.provenance === 'simulated:generated');
+  return failed.every(({ e, r }) =>
+    e.transcript
+      .slice(0, (r.turn ?? e.transcript.length - 1) + 1)
+      .some((t) => t.provenance === 'simulated:generated'),
+  );
 }
 
 export async function runComparison(plan: RunPlan): Promise<Comparison> {
@@ -380,9 +385,7 @@ function assess(
     if (c === 'noisy') anyNoisy = true;
     if (c === 'worse' && rule.severity === 'required' && reliable.has(rule.id)) {
       worseRequired.push(rule.id);
-      const low =
-        lowConfidence(episodes.C1, rule.id, confirmed) || lowConfidence(episodes.C2, rule.id, confirmed);
-      if (!low) blocking.push(rule.id);
+      if (!lowConfidence([episodes.C1, episodes.C2], rule.id, confirmed)) blocking.push(rule.id);
     }
     if (c === 'worse' && !reliable.has(rule.id)) anyNoisy = true;
   }
@@ -436,7 +439,7 @@ function decide(
         r.blocking.includes(rule.id) ||
         (runs.length > 0 &&
           runs.every((e) => byRule(e).get(rule.id)?.outcome === 'fail') &&
-          !runs.some((e) => lowConfidence(e, rule.id)))
+          !lowConfidence(runs, rule.id))
       );
     }).length;
     if (n) {

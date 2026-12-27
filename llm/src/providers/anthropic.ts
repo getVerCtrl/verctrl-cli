@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { LlmMessage, LlmRequest, LlmResponse, ProviderClient } from '../types.js';
+import { outputLimit } from './own-roles.js';
 
 /**
  * Anthropic Messages API. Current Claude models reject sampling params (temperature, top_p, top_k)
@@ -20,7 +21,7 @@ export function anthropicProvider(opts: { apiKey?: string; baseURL?: string } = 
     async complete(req: LlmRequest): Promise<LlmResponse> {
       const res = await get().messages.create({
         model: req.model,
-        max_tokens: req.max_tokens ?? 16000,
+        max_tokens: outputLimit(req) ?? 16000,
         ...(req.system ? { system: req.system } : {}),
         messages: req.messages.map(toAnthropic),
         ...(req.tools?.length

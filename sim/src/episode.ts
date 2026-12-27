@@ -121,7 +121,11 @@ async function playEpisode(
   let results: Episode['results'] = [];
   if (rec.status === 'complete') {
     try {
-      results = await verifyAll(spec.rules, rec.transcript, spec.verify);
+      // Every tool result of a made-up customer is generated: both versions get the same ones instead.
+      results = await verifyAll(spec.rules, rec.transcript, {
+        ...spec.verify,
+        prove: !isMadeUp(spec.scenario),
+      });
     } catch (e) {
       if (e instanceof BudgetExceededError) throw new BudgetStop(e.message);
       // A setup problem would hit every situation: stop. A failed judge call costs only this one.

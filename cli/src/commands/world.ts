@@ -353,7 +353,10 @@ async function madeUpWorld(
     );
   let m: ReturnType<typeof resolveModel>;
   try {
-    m = resolveModel(config.eval.counterparty, 'counterparty', config.components.model.provider);
+    m = resolveModel(config.eval.counterparty, 'counterparty', built.lock.model.provider, process.env, {
+      model: built.lock.model.name,
+      ...(built.baseUrl ? { base_url: built.baseUrl } : {}),
+    });
   } catch (e) {
     throw new UsageError(`made-up customers need a model. ${e instanceof Error ? e.message : String(e)}`);
   }

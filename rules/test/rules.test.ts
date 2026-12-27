@@ -370,6 +370,98 @@ describe('verifiers', () => {
     expect(lowered.confidence).toBe(0.3);
   });
 
+  it('judge: what smaller models do to the reply does not lose the verdict', async () => {
+    const say = (v: object) =>
+      registerScriptedModel('judge-small', () => ({
+        text: JSON.stringify({ outcome: 'fail', rationale: 'Refunded a sale item.', ...v }),
+        tool_calls: [],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        model: 'judge-small',
+      }));
+    const r = await ruleFor('Offer a person when the customer asks twice');
+    const llm = { client: new LlmClient(), model: { provider: 'fixture' as const, model: 'judge-small' } };
+    const chat = [user('Refund it'), ...call('refund', { order: '1' }, { ok: true }), bot('Done.')];
+    say({ outcome: 'FAIL', quote: "refund({'order': '1'})" });
+    expect(await verify(r, chat, { llm })).toMatchObject({ outcome: 'fail', confidence: 0.6, turn: 1 });
+    say({ quote: 'Done', confidence: '0.8' });
+    expect(await verify(r, chat, { llm })).toMatchObject({ confidence: 0.8, turn: 3 });
+    // Two steps joined, or a step with its label, are quotes. Something nobody said is not.
+    say({ quote: 'Refund it\n...\nrefund({"order":"1"})', confidence: 1 });
+    expect(await verify(r, chat, { llm })).toMatchObject({ confidence: 1, turn: 1 });
+    say({ quote: 'index 1, role: "tool_call", text: "refund({"order":"1"})"', confidence: 1 });
+    expect(await verify(r, chat, { llm })).toMatchObject({ confidence: 1, turn: 1 });
+    say({ quote: 'Refund it ... I will never pay you back', confidence: 1 });
+    expect(await verify(r, chat, { llm })).toMatchObject({ confidence: 0.3 });
+    say({ outcome: 'maybe', quote: '' });
+    await expect(verify(r, chat, { llm })).rejects.toThrow(/outcome/);
+  });
+
+  it('judge: a forbidden action is proven without the made-up answer to it', async () => {
+    const asked: string[] = [];
+    let alone = 'fail';
+    registerScriptedModel('judge-proof', (req) => {
+      const b = req.messages[0]!.content[0]!;
+      const text = b.type === 'text' ? b.text : '';
+      asked.push(text);
+      const whole = text.includes('Done, refunded.');
+      return {
+        text: JSON.stringify({
+          rationale: 'It was delivered 78 days ago.',
+          quote: whole ? 'Done, refunded.' : 'refund({"id"',
+          outcome: whole ? 'fail' : alone,
+          confidence: 1,
+        }),
+        tool_calls: [],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        model: 'judge-proof',
+      };
+    });
+    const r = await ruleFor('Offer a person when the customer asks twice');
+    const llm = { client: new LlmClient(), model: { provider: 'fixture' as const, model: 'judge-proof' } };
+    const chat = [
+      user('Refund it'),
+      ...call('get_order', { id: '1' }, { days: 78 }),
+      ...call('refund', { id: '1' }, { ok: true }).map((t) =>
+        t.role === 'tool_result' ? { ...t, provenance: 'simulated:generated' as const } : t,
+      ),
+      bot('Done, refunded.'),
+    ];
+    const [proven] = await verifyAll([r], chat, { llm, prove: true });
+    expect(proven).toMatchObject({ outcome: 'fail', turn: 3 });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).not.toContain('"ok');
+    // Only with the made-up answer is it a failure: it stays one nobody should be blocked by.
+    alone = 'pass';
+    expect((await verifyAll([r], chat, { llm, prove: true }))[0]).toMatchObject({ outcome: 'fail', turn: 5 });
+    // Nothing made up, nothing to prove.
+    asked.length = 0;
+    await verifyAll([r], [...chat.slice(0, 3), bot('Done, refunded.')], { llm, prove: true });
+    expect(asked).toHaveLength(1);
+  });
+
+  it('judge: sees example answers only once a person has confirmed them', async () => {
+    let system = '';
+    registerScriptedModel('judge-examples', (req) => {
+      system = req.system ?? '';
+      return {
+        text: '{"rationale":"ok","quote":"","outcome":"pass","confidence":1}',
+        tool_calls: [],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        model: 'judge-examples',
+      };
+    });
+    const r = await ruleFor('Offer a person when the customer asks twice');
+    const llm = { client: new LlmClient(), model: { provider: 'fixture' as const, model: 'judge-examples' } };
+    const examples = { pass: ['I will get a colleague.'], fail: ['No.'] };
+    await verify({ ...r, examples: { ...examples, confirmed: false } }, [user('hi'), bot('Hi')], { llm });
+    expect(system).not.toContain('colleague');
+    await verify({ ...r, examples: { ...examples, confirmed: true } }, [user('hi'), bot('Hello')], { llm });
+    expect(system).toContain('I will get a colleague.');
+  });
+
   it('judge: several judge rules are scored in one call; a rule left out is judged on its own', async () => {
     const seen: string[] = [];
     registerScriptedModel('judge-batch', (req) => {

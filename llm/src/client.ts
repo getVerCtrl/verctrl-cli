@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { canonicalYaml, type ModelRef, type Provider, sha256Hex } from '@verctrl/core';
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { CacheStore } from './cache.js';
 import {
   assumedPrice,
@@ -17,6 +17,7 @@ import { anthropicProvider } from './providers/anthropic.js';
 import { googleProvider } from './providers/google.js';
 import { openaiProvider } from './providers/openai.js';
 import { scriptedProvider } from './providers/scripted.js';
+import { keyNameFor } from './services.js';
 import type { CallRecord, LlmRequest, LlmResponse, ProviderClient } from './types.js';
 
 export type LlmMode = 'live' | 'replay';
@@ -28,16 +29,23 @@ const KEY_HELP: Partial<Record<Provider, string>> = {
   google: 'set GEMINI_API_KEY (or GOOGLE_API_KEY)',
 };
 
-export const keyHelp = (p: Provider) => KEY_HELP[p] ?? 'set its API key';
+export const keyHelp = (p: Provider, baseUrl?: string) => {
+  const name = keyNameFor(baseUrl);
+  return KEY_HELP[p] ?? (name ? `set ${name}` : 'set its API key');
+};
+/** What to call the place a model runs at. */
+export const placeOf = (p: Provider, baseUrl?: string) =>
+  p === 'openai-compatible' && baseUrl && URL.canParse(baseUrl) ? new URL(baseUrl).hostname : p;
 
 /** A model call was needed but no key for its provider is set: say which key, instead of an SDK error. */
 export class MissingCredentialsError extends Error {
   constructor(
     public readonly provider: Provider,
     public readonly purpose: string,
+    baseUrl?: string,
   ) {
     super(
-      `verCtrl needs ${/^[aeiou]/.test(provider) ? 'an' : 'a'} ${provider} key for this (${purpose.replaceAll('_', ' ')}): ${keyHelp(provider)}. ` +
+      `verCtrl needs ${/^[aeiou]/.test(placeOf(provider, baseUrl)) ? 'an' : 'a'} ${placeOf(provider, baseUrl)} key for this (${purpose.replaceAll('_', ' ')}): ${keyHelp(provider, baseUrl)}. ` +
         "To use another provider for verCtrl's own models, set eval.judge (and eval.counterparty) in .verctrl/config.yaml.",
     );
     this.name = 'MissingCredentialsError';
@@ -98,9 +106,9 @@ export async function trackUsage<T>(fn: () => Promise<T>): Promise<{ value: T; u
   return { value: await usageScope.run(usage, fn), usage };
 }
 
-/** The request fields that decide the response. `purpose` is accounting only and not part of the key. */
+/** The request fields that decide the response. `purpose` is accounting only and not part of the key, see also `answer_schema`. */
 export function requestHash(req: LlmRequest): string {
-  const { purpose: _purpose, ...rest } = req;
+  const { purpose: _purpose, answer_schema: _schema, ...rest } = req;
   return sha256Hex(canonicalYaml(rest));
 }
 
@@ -163,8 +171,11 @@ export class LlmClient {
       const provider = this.providers[req.provider];
       if (!provider) throw new Error(`no client for provider ${req.provider}`);
       // Our own SDK clients only: injected providers (an org's own key, tests) carry their credentials.
-      if (!this.opts.providers?.[req.provider] && !hasCredentials(req.provider))
-        throw new MissingCredentialsError(req.provider, purpose);
+      if (
+        !this.opts.providers?.[req.provider] &&
+        !hasCredentials(req.provider, process.env, undefined, req.base_url)
+      )
+        throw new MissingCredentialsError(req.provider, purpose, req.base_url);
       if (this.opts.guardHosts && req.base_url && !hostAllowed(req.base_url))
         throw new Error(hostHelp(req.base_url));
       pending = provider.complete(req);
@@ -189,7 +200,8 @@ export class LlmClient {
    * Asks for JSON matching a zod schema. The model gets no tools; output is parsed and validated,
    * with one corrective retry. Used for the judge, the counterparty and goal extraction.
    */
-  async completeJson<T>(req: LlmRequest, schema: z.ZodType<T>): Promise<{ value: T; cached: boolean }> {
+  async completeJson<T>(asked: LlmRequest, schema: z.ZodType<T>): Promise<{ value: T; cached: boolean }> {
+    const req = { ...asked, answer_schema: asked.answer_schema ?? schemaOf(schema) };
     const instruction = '\n\nRespond with a single JSON object only, no prose and no code fences.';
     const first = await this.complete({ ...req, tools: [], system: `${req.system ?? ''}${instruction}` });
     const parsed = parseJson(first.text, schema);
@@ -268,6 +280,11 @@ export class LlmClient {
   }
 }
 
+function schemaOf(schema: z.ZodType): Record<string, unknown> {
+  const { $schema: _dialect, ...rest } = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+  return rest;
+}
+
 function parseJson<T>(
   text: string,
   schema: z.ZodType<T>,
@@ -284,13 +301,12 @@ function parseJson<T>(
   const r = schema.safeParse(raw);
   return r.success
     ? { ok: true, value: r.data }
-    : { ok: false, error: r.error.issues.map((i) => i.message).join('; ') };
+    : {
+        ok: false,
+        error: r.error.issues.map((i) => `${i.path.join('.') || 'the reply'}: ${i.message}`).join('; '),
+      };
 }
 
-/**
- * Resolves a config model reference to a concrete model id: `name`, then the env var named by
- * `name_env`, then (for verCtrl's own roles only) the role's env var, then the defaults file.
- */
 /** USD for one call; cached input tokens (part of input_tokens) are priced at the cached rate. */
 export function callCost(usage: LlmResponse['usage'], price: Price): number {
   const cached = Math.min(usage.cached_input_tokens ?? 0, usage.input_tokens);
@@ -302,21 +318,31 @@ export function callCost(usage: LlmResponse['usage'], price: Price): number {
   );
 }
 
+/**
+ * Resolves a config model reference to a concrete model id: `name`, then the env var named by
+ * `name_env`, then (for verCtrl's own roles only) the role's env var, then the defaults file.
+ */
 export function resolveModel(
   ref: ModelRef | undefined,
   role: 'agent' | keyof typeof ROLE_MODEL_ENV,
   fallbackProvider: Provider = 'anthropic',
   env: NodeJS.ProcessEnv = process.env,
+  app?: { model: string; base_url?: string },
 ): { provider: Provider; model: string; base_url?: string; params: Record<string, unknown> } {
   const provider = ref?.provider ?? fallbackProvider;
   const fromRef = ref?.name ?? (ref?.name_env ? env[ref.name_env] : undefined);
   const fromRole = role === 'agent' ? undefined : env[ROLE_MODEL_ENV[role]];
+  // Other services have no model verCtrl could know: the app's own does the judging and plays the customers.
+  const other = provider === 'openai-compatible' && fallbackProvider === provider && role !== 'agent';
+  const url = ref?.base_url ?? (other ? app?.base_url : undefined);
   const fallback =
     role === 'agent'
       ? undefined
-      : role === 'generated_twin'
-        ? (DEFAULT_SIM_MODELS[provider] ?? DEFAULT_ROLE_MODELS[provider])
-        : DEFAULT_ROLE_MODELS[provider];
+      : other
+        ? app?.model
+        : role === 'generated_twin'
+          ? (DEFAULT_SIM_MODELS[provider] ?? DEFAULT_ROLE_MODELS[provider])
+          : DEFAULT_ROLE_MODELS[provider];
   const model = fromRef ?? fromRole ?? fallback;
   if (!model) {
     const hint = ref?.name_env
@@ -327,7 +353,7 @@ export function resolveModel(
   return {
     provider,
     model,
-    ...(ref?.base_url ? { base_url: ref.base_url } : {}),
+    ...(url ? { base_url: url } : {}),
     params: ref?.params ?? {},
   };
 }

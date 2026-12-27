@@ -174,7 +174,7 @@ export interface BuildOptions {
    */
   prefer?: 'env' | 'lock';
   /** Try this model in place of the app's own. */
-  model?: { provider: Provider; name: string };
+  model?: { provider: Provider; name: string; base_url?: string };
 }
 
 interface AgentModel {
@@ -463,7 +463,9 @@ export async function buildSnapshot(
         ...(own.prefixes ? { prefixes: own.prefixes } : {}),
         ...(own.nth ? { nth: own.nth } : {}),
         // Another company's model is not at the app's own endpoint.
-        ...(own.base_url && opts.model.provider === own.provider ? { base_url: own.base_url } : {}),
+        ...(own.base_url && !opts.model.base_url && opts.model.provider === own.provider
+          ? { base_url: own.base_url }
+          : {}),
       }
     : own;
   if (!model.name && !(c.model.from && !c.model.name_env))

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Trace, TraceTurn } from '@verctrl/core';
 import { parse } from 'csv-parse/sync';
 import {
@@ -7,6 +8,7 @@ import {
   isRecord,
   mapRole,
   maybeJson,
+  messagesToTurns,
   nonEmpty,
   normaliseArgs,
   pushTrace,
@@ -256,38 +258,60 @@ export function parseChatCsv(text: string): ImportResult {
   return collector.finish();
 }
 
+/** Messages as a model API takes them: tool calls inside the assistant's message, content in blocks. */
+const isApiMessage = (m: unknown) =>
+  isRecord(m) &&
+  (Array.isArray(m.tool_calls) ||
+    Array.isArray(m.content) ||
+    isRecord(m.function_call) ||
+    Array.isArray(m.parts) ||
+    ('tool_call_id' in m && !('tool_name' in m)));
+
 /**
  * Parses a chat log in JSON: an array of rows (same fields as the CSV), or
  * `{ conversations: [{ id, messages: [{ role, content, timestamp, tool_name, ... }], outcome }] }`
- * (a bare array of such conversations is also accepted).
+ * (a bare array of such conversations is also accepted, and so is one conversation). Messages may be written the way
+ * the model APIs take them, with or without an id for the conversation: `{ messages: [{ role, content, tool_calls }] }`.
  */
 export function parseChatJson(json: unknown): ImportResult {
   const warnings = new Warnings();
   const collector = new Collector(warnings);
-  const list = isRecord(json) && Array.isArray(json.conversations) ? json.conversations : json;
+  let list = isRecord(json) && Array.isArray(json.conversations) ? json.conversations : json;
+  if (isRecord(list) && Array.isArray(list.messages)) list = [list];
   if (!Array.isArray(list)) {
     warnings.add('chat json: expected an array of rows or { conversations: [...] }');
     return { traces: [], warnings: warnings.result() };
   }
-  list.forEach((item, i) => {
+  // A bare list of messages is one conversation; a list of such lists is several.
+  const bare = (v: unknown): v is unknown[] =>
+    Array.isArray(v) &&
+    v.some((m) => isRecord(m) && 'role' in m) &&
+    v.every((m) => isRecord(m) && !Array.isArray(m.messages) && !normaliseRow(m).conversation_id);
+  if (bare(list)) list = [{ messages: list }];
+  (list as unknown[]).forEach((entry, i) => {
+    const item = bare(entry) ? { messages: entry } : entry;
     if (!isRecord(item)) {
       warnings.add(`chat json: record ${i} is not an object, skipped`);
       return;
     }
     if (Array.isArray(item.messages)) {
-      const id = nonEmpty(item.id) ?? nonEmpty(item.conversation_id);
-      if (!id) {
-        warnings.add(`chat json: conversation ${i} has no id, skipped`);
-        return;
-      }
+      // Without an id, the conversation is named after what it says, so importing it twice changes nothing.
+      const id =
+        nonEmpty(item.id) ??
+        nonEmpty(item.conversation_id) ??
+        createHash('sha256').update(JSON.stringify(item.messages)).digest('hex').slice(0, 12);
+      if (!nonEmpty(item.id) && !nonEmpty(item.conversation_id) && collector.conversations.has(id)) return;
       const conv = collector.get(id.trim());
-      item.messages.forEach((m, j) => {
-        if (!isRecord(m)) {
-          warnings.add(`chat json: conversation ${id} message ${j} is not an object, skipped`);
-          return;
-        }
-        collector.addRow(normaliseRow(m), `conversation ${id} message ${j}`, id.trim());
-      });
+      if (item.messages.some(isApiMessage)) {
+        conv.turns.push(...messagesToTurns(item.messages, 'user', new Map(), undefined));
+      } else
+        item.messages.forEach((m, j) => {
+          if (!isRecord(m)) {
+            warnings.add(`chat json: conversation ${id} message ${j} is not an object, skipped`);
+            return;
+          }
+          collector.addRow(normaliseRow(m), `conversation ${id} message ${j}`, id.trim());
+        });
       const outcome = parseOutcome(item.outcome);
       if (outcome) conv.outcome = outcome;
       conv.model ??= nonEmpty(item.model);

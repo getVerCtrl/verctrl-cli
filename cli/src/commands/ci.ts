@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Provider } from '@verctrl/core';
-import { hostAllowed, KEY_BY_HOST } from '@verctrl/llm';
+import { hostAllowed, keyNameFor } from '@verctrl/llm';
 import { parseDocument } from 'yaml';
 import type { Ctx } from '../context.js';
 import { git, loadConfig, type Repo, UsageError, writeFileEnsured } from '../repo.js';
@@ -85,7 +85,7 @@ export async function ciCommand(repo: Repo, ctx: Ctx, host: 'github' | 'gitlab')
   const roles = [config.eval.judge?.provider, config.eval.counterparty?.provider].filter((p) => !!p);
   const urls = [built.baseUrl, config.eval.judge?.base_url, config.eval.counterparty?.base_url];
   const hosts = [...new Set(urls.flatMap((u) => (u && URL.canParse(u) ? [new URL(u).hostname] : [])))];
-  const service = built.baseUrl && KEY_BY_HOST[new URL(built.baseUrl).hostname];
+  const service = keyNameFor(built.baseUrl);
   const keys = [
     ...new Set([
       ...(service ? [service] : KEYS[built.lock.model.provider]),

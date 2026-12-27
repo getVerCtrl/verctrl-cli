@@ -105,8 +105,8 @@ describe('parseChatJson', () => {
     expect(t.outcome).toEqual({ resolved: true, refunded: 25 });
     expect(warnings).toEqual([
       'chat json: conversation conv-1 message 3 is not an object, skipped',
-      'chat json: conversation 2 has no id, skipped',
       'chat:conv-2: no user or assistant turns, skipped',
+      'chat:4f53cda18c2b: no user or assistant turns, skipped',
     ]);
   });
 

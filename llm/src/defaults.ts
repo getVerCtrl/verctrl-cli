@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
  * price page, read 2026-12-27 (docs/DECISIONS.md D117).
  */
 import type { Provider } from '@verctrl/core';
-import { KEY_BY_HOST } from './providers/openai.js';
+import { KEY_BY_HOST, keyNameFor, serviceAt } from './services.js';
 
 /** Default model for verCtrl's own roles (judge, counterparty, generated twins), per provider. */
 export const DEFAULT_ROLE_MODELS: Partial<Record<Provider, string>> = {
@@ -133,7 +133,8 @@ const line = (model: string) =>
 
 /**
  * A price for a model that is not in the list yet, so the budget still stops a run: the highest known one of
- * the same line, else of the same provider. Null when nothing comparable is known.
+ * the same line, else of the same provider. For another company's model at a well-known service, what its dearest ones
+ * cost. Null when nothing comparable is known.
  */
 export function assumedPrice(provider: Provider, model: string, baseUrl?: string): Price | null {
   // A model on this machine is not billed.
@@ -146,7 +147,9 @@ export function assumedPrice(provider: Provider, model: string, baseUrl?: string
     return vendor
       ? (PRICES[model.replace(/(\d)\.(\d)/g, vendor[1] === 'anthropic' ? '$1-$2' : '$1.$2')] ??
           assumedPrice(vendor[1] as Provider, vendor[2] as string))
-      : null;
+      : serviceAt(baseUrl)
+        ? { input: 3, output: 15 }
+        : null;
   const known = Object.entries(PRICES).filter(([k]) => k.startsWith(`${provider}/`));
   const same = known.filter(([k]) => line(k.slice(provider.length + 1)) === line(model));
   const from = same.length ? same : known;
@@ -189,6 +192,7 @@ export function hasCredentials(
   provider: Provider,
   env: NodeJS.ProcessEnv = process.env,
   home = env.HOME ?? '',
+  baseUrl?: string,
 ): boolean {
   switch (provider) {
     case 'anthropic':
@@ -209,6 +213,11 @@ export function hasCredentials(
       return !!env.OPENAI_API_KEY;
     case 'google':
       return !!(env.GOOGLE_API_KEY || env.GEMINI_API_KEY);
+    case 'openai-compatible': {
+      // A server of your own may need none.
+      const name = keyNameFor(baseUrl);
+      return !name || !!env[name];
+    }
     default:
       return true;
   }

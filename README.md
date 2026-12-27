@@ -132,6 +132,7 @@ npx verctrl world build
 | OpenTelemetry (GenAI) | `--format otel` |
 | Langfuse export | `--format langfuse` |
 | LangSmith export | `--format langsmith` |
+| Chats as you send them to a model: `{"messages": [...]}`, JSON or JSON Lines | found by itself, tool calls included |
 | Any chat log, CSV or JSON | `--format chat`, with `conversation_id, role, content, timestamp` |
 
 Not live yet? Add your rules first (step 3), then let verCtrl write customers that test them. Reports say
@@ -176,7 +177,7 @@ npx verctrl rollback                   # back to the version before
 
 | Your agent | How verCtrl runs it |
 |---|---|
-| A prompt and tools on **Anthropic**, **OpenAI**, **Google Gemini** or any OpenAI-compatible model | Runs the tool loop itself. Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`. |
+| A prompt and tools on **Anthropic**, **OpenAI**, **Google Gemini** or any OpenAI-compatible model | Runs the tool loop itself. Set your provider's key; a model on your own computer (Ollama, LM Studio) needs none. |
 | Your own server, **in any language or framework** | Starts it and talks to it over HTTP. [The HTTP runtime →](docs/CLI.md#runtimes) |
 
 ## Rules in plain English

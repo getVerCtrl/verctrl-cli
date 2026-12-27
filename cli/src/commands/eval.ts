@@ -25,6 +25,7 @@ import {
   keyHelp,
   LlmClient,
   PROVIDER_HOSTS,
+  placeOf,
   priceFor,
   registerScriptedModel,
   resolveModel,
@@ -174,6 +175,9 @@ async function defaultBaseline(
   );
 }
 
+const onThisMachine = (url?: string) =>
+  !!url && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(url);
+const keyFor = (p: Provider, url?: string) => hasCredentials(p, process.env, undefined, url);
 const isPinned = (s: BuiltSnapshot) => !s.lock.model.name.startsWith('$');
 const modelId = (s: BuiltSnapshot) => `${s.lock.model.provider}/${s.lock.model.name}`;
 
@@ -194,7 +198,15 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   if (!world) throw new UsageError('no world yet: verctrl traces import <file|dir> && verctrl world build');
 
   const committed = await currentLock(repo);
-  const wanted = opts.model ? parseModelArg(opts.model, config.components.model.provider) : undefined;
+  const now = opts.model
+    ? await buildSnapshot(workingTree(repo), config, rules, committed, opts.ci ? { prefer: 'lock' } : {})
+    : undefined;
+  const wanted =
+    opts.model && now ? parseModelArg(opts.model, now.lock.model.provider, now.baseUrl) : undefined;
+  if (wanted === null)
+    throw new UsageError(
+      `which service runs ${opts.model}? Put its name in front, for example groq/${opts.model}, openrouter/${opts.model} or ollama/${opts.model}`,
+    );
   // In CI, agent.lock says which model this change uses: the runner's own environment does not.
   const candidate = await buildSnapshot(workingTree(repo), config, rules, committed, {
     ...(wanted ? { model: wanted } : {}),
@@ -237,10 +249,14 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   const providers = new Set<Provider>([baseline.lock.model.provider, candidate.lock.model.provider]);
   if (providers.has('fixture')) await loadFixtureModels(repo);
   // Trying models: the judge and the customers stay the same for each one.
-  const agentProvider = (wanted ? baseline : candidate).lock.model.provider;
+  const app = wanted ? baseline : candidate;
+  const agentProvider = app.lock.model.provider;
   const role = (ref: Config['eval']['judge'], r: 'judge' | 'counterparty' | 'generated_twin') => {
     try {
-      return resolveModel(ref, r, agentProvider);
+      return resolveModel(ref, r, agentProvider, process.env, {
+        model: app.lock.model.name,
+        ...(app.baseUrl ? { base_url: app.baseUrl } : {}),
+      });
     } catch {
       return undefined;
     }
@@ -262,7 +278,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     ]),
   );
   limitations.push(...notRehearsed(baseline, candidate, http));
-  const usable = <T extends { provider: Provider; model: string }>(
+  const usable = <T extends { provider: Provider; model: string; base_url?: string }>(
     m: T | undefined,
     what: string,
     without: string,
@@ -271,9 +287,9 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
       limitations.push(`no model for the ${what}: ${without}`);
       return undefined;
     }
-    if (!hasCredentials(m.provider)) {
+    if (!keyFor(m.provider, m.base_url)) {
       limitations.push(
-        `no credentials for ${m.provider} (${what}, ${m.model}; ${keyHelp(m.provider)}): ${without}`,
+        `no credentials for ${placeOf(m.provider, m.base_url)} (${what}, ${m.model}; ${keyHelp(m.provider, m.base_url)}): ${without}`,
       );
       return undefined;
     }
@@ -297,9 +313,9 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     : undefined;
   const builtin = [...(http ? [] : [candidate]), ...(baseConfig.runtime.kind === 'http' ? [] : [baseline])];
   for (const snap of builtin)
-    if (!opts.dryRun && !hasCredentials(snap.lock.model.provider))
+    if (!opts.dryRun && !keyFor(snap.lock.model.provider, snap.baseUrl))
       throw new UsageError(
-        `no credentials for ${snap.lock.model.provider}, which runs ${snap === candidate ? 'the agent itself' : 'the old version of your agent'}: ${keyHelp(snap.lock.model.provider)}.`,
+        `no credentials for ${placeOf(snap.lock.model.provider, snap.baseUrl)}, which runs ${snap === candidate ? 'the agent itself' : 'the old version of your agent'}: ${keyHelp(snap.lock.model.provider, snap.baseUrl)}.`,
       );
   for (const r of [judge, counterparty, generated]) if (r) providers.add(r.provider);
 
@@ -546,7 +562,8 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
       gate,
       seed,
       concurrency: opts.concurrency ?? config.eval.concurrency,
-      timeout_ms: config.eval.timeout_s * 1000,
+      // A model on this machine answers one chat after the other, and slower.
+      timeout_ms: config.eval.timeout_s * 1000 * (paid.some((m) => onThisMachine(m.base_url)) ? 5 : 1),
       max_turns: config.eval.max_turns,
       llm,
       ...(counterparty
@@ -795,8 +812,8 @@ function dryRun(
     baseline: BuiltSnapshot;
     noise: string;
     rules: { kind: string }[];
-    judge?: { provider: Provider; model: string };
-    counterparty?: { provider: Provider; model: string };
+    judge?: { provider: Provider; model: string; base_url?: string };
+    counterparty?: { provider: Provider; model: string; base_url?: string };
     episodes: number;
   },
 ): void {
@@ -821,15 +838,31 @@ function dryRun(
   const cpCalls = a.counterparty ? Math.round(n * runsPer * avgTurns * 0.5) : 0;
   const judgeCalls = a.judge ? Math.round(n * runsPer * a.rules.filter((r) => r.kind === 'judge').length) : 0;
   const inTok = Math.ceil(a.candidate.system.length / 4) + 800;
-  const cost = (p: Provider, m: string, calls: number, input: number, output: number) => {
-    const price = priceFor(p, m) ?? assumedPrice(p, m);
+  const cost = (p: Provider, m: string, calls: number, input: number, output: number, url?: string) => {
+    const price = priceFor(p, m) ?? assumedPrice(p, m, url);
     return price ? (calls * (input * price.input + output * price.output)) / 1e6 : null;
   };
   const parts = [
-    cost(a.candidate.lock.model.provider, a.candidate.lock.model.name, agentCalls / 2, inTok, 300),
-    cost(a.baseline.lock.model.provider, a.baseline.lock.model.name, agentCalls / 2, inTok, 300),
-    a.counterparty ? cost(a.counterparty.provider, a.counterparty.model, cpCalls, 1500, 150) : 0,
-    a.judge ? cost(a.judge.provider, a.judge.model, judgeCalls, 2500, 150) : 0,
+    cost(
+      a.candidate.lock.model.provider,
+      a.candidate.lock.model.name,
+      agentCalls / 2,
+      inTok,
+      300,
+      a.candidate.baseUrl,
+    ),
+    cost(
+      a.baseline.lock.model.provider,
+      a.baseline.lock.model.name,
+      agentCalls / 2,
+      inTok,
+      300,
+      a.baseline.baseUrl,
+    ),
+    a.counterparty
+      ? cost(a.counterparty.provider, a.counterparty.model, cpCalls, 1500, 150, a.counterparty.base_url)
+      : 0,
+    a.judge ? cost(a.judge.provider, a.judge.model, judgeCalls, 2500, 150, a.judge.base_url) : 0,
   ];
   const known = parts.every((x) => x !== null);
   const usd = parts.reduce<number>((s, x) => s + (x ?? 0), 0);

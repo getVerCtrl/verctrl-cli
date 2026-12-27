@@ -7,12 +7,14 @@ import {
   BudgetExceededError,
   callCost,
   googleProvider,
+  hasCredentials,
   LlmClient,
   type LlmRequest,
   memoryCache,
   openaiProvider,
   ReplayMissError,
   registerScriptedModel,
+  requestHash,
   resolveModel,
 } from '../src/index.js';
 
@@ -163,6 +165,8 @@ describe('provider mappings (local fake server, no network)', () => {
   const bodies: { path: string; body: Record<string, unknown> }[] = [];
   /** Status codes the next requests fail with. */
   const failNext: number[] = [];
+  /** Messages to refuse the next requests with (400). */
+  const refuse: string[] = [];
   const read = (r: IncomingMessage) =>
     new Promise<string>((res) => {
       let d = '';
@@ -183,7 +187,31 @@ describe('provider mappings (local fake server, no network)', () => {
         return;
       }
       rs.setHeader('content-type', 'application/json');
-      if (rq.url?.includes(':generateContent')) {
+      if (refuse.length) {
+        rs.statusCode = 400;
+        rs.end(JSON.stringify({ error: { message: refuse.shift(), type: 'invalid_request_error' } }));
+      } else if (rq.url?.includes('/responses')) {
+        rs.end(
+          JSON.stringify({
+            id: 'resp_1',
+            object: 'response',
+            model: body.model,
+            status: 'completed',
+            output: [
+              { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'sealed' },
+              {
+                type: 'function_call',
+                id: 'fc_1',
+                call_id: 'call_9',
+                name: 'get_order',
+                arguments: '{"id":"2231"}',
+                status: 'completed',
+              },
+            ],
+            usage: { input_tokens: 9, input_tokens_details: { cached_tokens: 2 }, output_tokens: 40 },
+          }),
+        );
+      } else if (rq.url?.includes(':generateContent')) {
         rs.end(
           JSON.stringify({
             candidates: [
@@ -358,17 +386,150 @@ describe('provider mappings (local fake server, no network)', () => {
     expect(thinking()).toEqual({ thinkingLevel: 'HIGH' });
   });
 
-  it('openai: maps tool calls both ways and passes temperature', async () => {
-    const p = openaiProvider({ apiKey: 'test', baseURL: `${base}/v1` });
-    const res = await p.complete({ ...conversation, provider: 'openai' });
+  it('other services: Chat Completions, tool calls both ways, the setting name each one takes', async () => {
+    const p = openaiProvider({ apiKey: 'test' });
+    const req = {
+      ...conversation,
+      provider: 'openai-compatible' as const,
+      base_url: `${base}/v1`,
+      max_tokens: 50,
+    };
+    const res = await p.complete(req);
     expect(res.tool_calls).toEqual([{ id: 'call_1', name: 'get_order', args: { id: '2231' } }]);
     const sent = bodies.at(-1)!.body;
+    expect(bodies.at(-1)!.path).toBe('/v1/chat/completions');
     expect(sent.temperature).toBe(0.2);
+    expect(sent.max_tokens).toBe(50);
+    expect(sent.max_completion_tokens).toBeUndefined();
     expect((sent.messages as { role: string }[]).map((m) => m.role)).toEqual([
       'system',
       'user',
       'assistant',
       'tool',
     ]);
+    // Its own questions leave a model room to think first.
+    await p.complete({ ...req, purpose: 'judge' });
+    expect(bodies.at(-1)!.body.max_tokens).toBe(8050);
+  });
+
+  it('a setting the model refuses is left out or renamed, once per model', async () => {
+    const p = openaiProvider({ apiKey: 'test' });
+    const req = {
+      ...conversation,
+      provider: 'openai-compatible' as const,
+      base_url: `${base}/v1`,
+      max_tokens: 50,
+    };
+    refuse.push(
+      "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+      "Unsupported value: 'temperature' does not support 0.2 with this model.",
+    );
+    const n = bodies.length;
+    await p.complete({ ...req, model: 'strict' });
+    expect(bodies.length - n).toBe(3);
+    expect(bodies.at(-1)!.body).toMatchObject({ max_completion_tokens: 50 });
+    expect(bodies.at(-1)!.body.temperature).toBeUndefined();
+    await p.complete({ ...req, model: 'strict' });
+    expect(bodies.length - n).toBe(4);
+    expect(bodies.at(-1)!.body.temperature).toBeUndefined();
+    // Anything else wrong with the request is still an error.
+    refuse.push('The model `strict` does not exist');
+    await expect(p.complete({ ...req, model: 'strict' })).rejects.toThrow(/does not exist/);
+  });
+
+  it('openai: the Responses API, nothing stored, reasoning handed back as it came', async () => {
+    const p = openaiProvider({ apiKey: 'test', baseURL: `${base}/v1` });
+    const req = { ...conversation, provider: 'openai' as const, model: 'gpt-9', max_tokens: 100 };
+    const res = await p.complete(req);
+    expect(bodies.at(-1)!.path).toBe('/v1/responses');
+    const sent = bodies.at(-1)!.body;
+    expect(sent).toMatchObject({
+      store: false,
+      instructions: 'You are a shop assistant.',
+      max_output_tokens: 100,
+      include: ['reasoning.encrypted_content'],
+    });
+    expect(sent.reasoning).toBeUndefined();
+    expect((sent.input as { type?: string; role?: string }[]).map((i) => i.type ?? i.role)).toEqual([
+      'user',
+      'function_call',
+      'function_call_output',
+    ]);
+    expect(res).toMatchObject({
+      text: '',
+      tool_calls: [{ id: 'call_9', name: 'get_order', args: { id: '2231' } }],
+      stop_reason: 'tool_use',
+      usage: { input_tokens: 9, output_tokens: 40, cached_input_tokens: 2 },
+    });
+    await p.complete({
+      ...req,
+      purpose: 'judge',
+      messages: [
+        ...req.messages,
+        { role: 'assistant', content: [], raw: { provider: 'openai', content: res.raw_content } },
+      ],
+    });
+    expect((bodies.at(-1)!.body.input as unknown[]).slice(3)).toEqual(res.raw_content);
+    expect(bodies.at(-1)!.body.reasoning).toEqual({ effort: 'low' });
+  });
+});
+
+describe('answers in JSON', () => {
+  it('asks a service for the shape, does without where it is refused, and says which field was wrong', async () => {
+    const seen: LlmRequest[] = [];
+    const replies = ['{"ok": "yes"}', '{"ok": true}'];
+    const client = new LlmClient({
+      providers: {
+        openai: {
+          complete: async (req) => {
+            seen.push(req);
+            return {
+              text: replies.shift() ?? '',
+              tool_calls: [],
+              stop_reason: 'end_turn',
+              usage: { input_tokens: 1, output_tokens: 1 },
+              model: 'm',
+            };
+          },
+        },
+      },
+    });
+    const req: LlmRequest = { provider: 'openai', model: 'm', messages: [], purpose: 'judge' };
+    const { value } = await client.completeJson(req, z.object({ ok: z.boolean() }));
+    expect(value).toEqual({ ok: true });
+    expect(seen[0]!.answer_schema).toMatchObject({ type: 'object', required: ['ok'] });
+    expect(JSON.stringify(seen[1]!.messages.at(-1))).toMatch(/ok: /);
+    // Asking for a shape changes no cache key.
+    expect(requestHash({ ...req, answer_schema: { type: 'object' } })).toBe(requestHash(req));
+  });
+});
+
+describe('services', () => {
+  const app = { model: 'llama-4', base_url: 'https://api.groq.com/openai/v1' };
+  it("an app at another service gets its own model for verCtrl's roles, at the same address", () => {
+    expect(resolveModel(undefined, 'judge', 'openai-compatible', {}, app)).toMatchObject({
+      provider: 'openai-compatible',
+      ...app,
+    });
+    // A judge chosen in the config stays where the config says.
+    expect(
+      resolveModel({ provider: 'anthropic', params: {} }, 'judge', 'openai-compatible', {}, app).base_url,
+    ).toBeUndefined();
+    expect(() => resolveModel(undefined, 'judge', 'openai-compatible', {})).toThrow(/no model id/);
+  });
+
+  it('asks for the key of the service, and never gives it the OpenAI one', async () => {
+    expect(hasCredentials('openai-compatible', { OPENAI_API_KEY: 'x' }, '', app.base_url)).toBe(false);
+    expect(hasCredentials('openai-compatible', { GROQ_API_KEY: 'x' }, '', app.base_url)).toBe(true);
+    expect(hasCredentials('openai-compatible', {}, '', 'http://localhost:11434/v1')).toBe(true);
+    const before = process.env.GROQ_API_KEY;
+    delete process.env.GROQ_API_KEY;
+    try {
+      await expect(
+        new LlmClient().complete({ provider: 'openai-compatible', ...app, messages: [], purpose: 'judge' }),
+      ).rejects.toThrow(/api\.groq\.com key.*set GROQ_API_KEY/);
+    } finally {
+      if (before) process.env.GROQ_API_KEY = before;
+    }
   });
 });

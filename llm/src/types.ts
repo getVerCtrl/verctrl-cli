@@ -34,6 +34,11 @@ export interface LlmRequest {
    * Part of the cache key; never sent to the provider.
    */
   sample?: string;
+  /**
+   * JSON Schema the answer should follow, for services that can hold a model to it. A help, not a promise: the answer
+   * is checked all the same. Not part of the cache key, the prompt says the same thing in words.
+   */
+  answer_schema?: Record<string, unknown>;
   /** What this call is for, for accounting: agent, judge, counterparty, generated_twin, goal, rule_compile. */
   purpose?: string;
 }

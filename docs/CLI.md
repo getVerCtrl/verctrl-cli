@@ -22,7 +22,7 @@ Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCT
 | `explain <ref>` | Plain-English description of a snapshot, or of the world (`explain w-3`). |
 | `checkout <ref> [--force]` | Restores a snapshot's files, config, rules and `agent.lock`, and removes component files the snapshot does not have. Refuses when a file it would change is in no snapshot or commit; `--force` overwrites it. |
 | `rollback [--force]` | Checks out the snapshot before the current one. |
-| `traces import <path> [--format otel\|langfuse\|langsmith\|chat]` | Imports a file or directory. Redaction runs before anything is stored; the token map stays in `.verctrl/scenarios/tokens.jsonl` on your machine. A chat id that holds a phone number or email becomes a salted hash. Exits 2 when nothing could be imported. |
+| `traces import <path> [--format otel\|langfuse\|langsmith\|chat]` | Imports a file or directory. `chat` includes chats as the model APIs take them (`{"messages": [...]}`, tool calls included). Redaction runs before anything is stored; the token map stays in `.verctrl/scenarios/tokens.jsonl` on your machine. A chat id that holds a phone number or email becomes a salted hash. Exits 2 when nothing could be imported. |
 | `world build` | Builds scenarios from the imported traces (plus incidents) and writes `world.lock`. |
 | `world build --made-up <n> [--about "<text>"] [--budget <usd>]` | For an agent with no traces yet: writes `n` made-up customers from your rules, most of them written to test one rule each. Uses your model key. |
 | `world status` | Scenario counts by intent and language, twin kinds, calibration. |
@@ -67,19 +67,27 @@ verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sam
 - **Noise:** `full` runs B2 everywhere; `sample` on 20 percent of scenarios (at least 50); `off` says so
   in the report. A rule whose baseline disagrees with itself on more than `noise_max` (10 percent) of
   scenarios is marked unreliable and cannot block.
-- **Low confidence:** a failure whose path used a generated tool result, or a judge verdict under 0.5
-  confidence, is shown and never blocks on its own. With made-up customers every tool result is
+- **Low confidence:** a failure is shown but never blocks on its own when the way to it went through a generated tool
+  result in every run, or when a judge was under 0.5 sure. A judge's failure is
+  judged again without anything made up: a forbidden refund broke the rule at the call, whatever came back. With made-up customers every tool result is
   generated and both versions get the same ones, so there a failure on both runs of the new version and
   neither run of the old one does block.
 - **Budget:** stops cleanly at `budget_usd` and reports partial results, exit 3. A model that
   is too new for the price list is counted at the highest known price of its line, else of its provider, and the
-  run says so. When nothing comparable is known (most `openai-compatible` services), it cannot be counted: the run
+  run says so. Another company's model at a well-known service counts as $3 in and $15 out
+  per million tokens. At an address of your own nothing comparable is known, so it cannot be counted: the run
   warns and the report says so, and with `--ci --budget <usd>` it exits 2 until `VERCTRL_PRICES` has its price. A
   model on localhost is free.
 - **Errors:** if more than 5 percent of scenarios error (a provider down, missing credentials) or are
   unverified (a tool call nothing could answer), exit 3: such a run never passes the gate.
 - **Missing judge or simulator credentials:** the run continues without them and the report lists the
   limitation (judge rules not applicable; conversations end where the agent leaves the recorded path).
+- **verCtrl's own models:** without `eval.judge` and `eval.counterparty`, a default model of the app's provider judges
+  and plays the customer; for `openai-compatible` apps, the app's own model at its own address. `VERCTRL_JUDGE_MODEL`
+  and `VERCTRL_SIM_MODEL` override. Their output limit leaves 8,000 tokens to think.
+- **Model APIs:** the Messages API for `anthropic`, `generateContent` for `google`, the Responses API for `openai` (`store: false`), and Chat Completions
+  for every other service. A setting a model refuses by name (temperature, the token limit's name) is left out or
+  renamed and the call made again. An answer cut off before it began is an error, never a silent reply.
 - **Model addresses:** a model address (`base_url`) that is neither this machine nor a well-known service is refused
   until you allow its host in your shell, `VERCTRL_ALLOW_HOST=models.example.com`: a project's files must not be able
   to send your chats and your key elsewhere. A `.env` file cannot allow one.
