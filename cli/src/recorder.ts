@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { History, lastModel, maskSecrets } from './history.js';
+import { History, lastAnswer, lastModel, maskSecrets } from './history.js';
 
 /**
  * Started by an AI coding tool when a prompt is given and when its work is done. `verctrl init` copies the built file
@@ -42,9 +42,18 @@ export function handle(h: History, startedAs: string, p: Payload): void {
     const human = !/^\s*<(task-notification|system-reminder)\b/.test(prompt);
     h.begin({ tool, session, prompt, human, ...(m ? { model: m } : {}) });
   };
+  // Antigravity does not hand over its answer, it writes it to a file, perhaps a moment after it says it is done.
+  const written = (since: string | undefined): string | undefined => {
+    if (agent !== 'antigravity' || !since || !str(p.transcriptPath)) return undefined;
+    for (let i = 0; ; i++) {
+      const said = lastAnswer(p.transcriptPath, since);
+      if (said || i === 8) return said;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  };
   const end = () => {
     const m = model();
-    const said = str(p.last_assistant_message) ?? str(p.prompt_response);
+    const said = str(p.last_assistant_message) ?? str(p.prompt_response) ?? written(h.isOpen(session)?.at);
     if (h.end(session, { ...(m ? { model: m } : {}), ...(said ? { said } : {}) })) h.tidy();
   };
   if (['UserPromptSubmit', 'BeforeAgent', 'beforeSubmitPrompt'].includes(event)) begin(str(p.prompt) ?? '');

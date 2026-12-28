@@ -49,9 +49,9 @@ const who = (c: Change) => {
   return c.kind === 'you' ? 'you' : [c.tool, c.model].filter(Boolean).join(' · ') || c.by || 'git';
 };
 
-/** A prompt like "yes" says nothing by itself: the first line of the answer says what was done. */
+/** The first line of the answer, where the prompt does not say what came of it: "yes", or a question. */
 export function gist(c: Change): string | null {
-  if (!c.prompt || !c.said || c.prompt.trim().split(/\s+/).length > 4) return null;
+  if (!c.prompt || !c.said || (c.files.length && c.prompt.trim().split(/\s+/).length > 4)) return null;
   const line = c.said
     .split('\n')
     .map((l) => l.replace(/^[\s#>*-]+|\*\*|`/g, '').trim())
@@ -129,7 +129,8 @@ export async function startHistory(repo: Repo, ctx: Ctx, opts: { connect?: boole
 
 export interface LogOptions {
   n?: number;
-  all?: boolean;
+  /** Only what changed files. */
+  changed?: boolean;
   tool?: string;
   model?: string;
   since?: string;
@@ -180,7 +181,7 @@ export function historyLog(
   const path = file === undefined ? undefined : inside(repo, cwd, file);
   const all = known(h, path, opts);
   const quiet = all.filter((c) => !c.files.length && !c.commits?.length && c.kind !== 'start');
-  const list = opts.all ? all : all.filter((c) => !quiet.includes(c));
+  const list = opts.changed ? all.filter((c) => !quiet.includes(c)) : all;
   const shown = list.slice(0, opts.n ?? 20);
 
   if (working.length) ctx.log(`${ctx.c.bold(`${[...new Set(working)].join(' and ')} is working now`)}\n`);
@@ -229,8 +230,9 @@ export function historyLog(
     );
   if (shown.length < list.length)
     ctx.log(ctx.c.dim(`${shown.length} of ${list.length}. More: ${CLI} log -n ${list.length}`));
-  if (!opts.all && quiet.length)
-    ctx.log(ctx.c.dim(`${plural(quiet.length, 'prompt')} that changed no files: ${CLI} log --all`));
+  if (opts.changed && quiet.length)
+    ctx.log(ctx.c.dim(`${plural(quiet.length, 'prompt')} that changed no files not shown`));
+  else if (quiet.length > 4) ctx.log(ctx.c.dim(`only what changed files: ${CLI} log --changed`));
   if (shown.length)
     ctx.log(
       ctx.c.dim(
@@ -287,7 +289,7 @@ export function findChanges(
   }
   if (!found.length)
     ctx.log(
-      `nothing found with ${words.map((w) => `"${w}"`).join(' and ')}. Try fewer words, or see everything: ${CLI} log --all`,
+      `nothing found with ${words.map((w) => `"${w}"`).join(' and ')}. Try fewer words, or see everything: ${CLI} log`,
     );
   if (linesSkipped)
     ctx.log(

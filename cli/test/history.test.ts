@@ -485,8 +485,9 @@ describe('setting up', () => {
       ].join('\n'),
     );
     expect(ok(cli(dir, ['init'])).stdout).toContain('2 earlier prompts from Claude Code');
-    const [start, first] = log(dir) as [C, C & { commits: string[] }];
+    const [start, question, first] = log(dir) as [C, C, C & { commits: string[] }];
     expect(start.kind).toBe('start');
+    expect(question).toMatchObject({ prompt: 'What does it do?', files: [] });
     expect(first).toMatchObject({
       kind: 'imported',
       model: 'claude-opus-5-5',
@@ -869,5 +870,51 @@ describe('the summary', () => {
         { who: 'not known', lines: 3 },
       ]),
     );
+  });
+});
+
+describe('a question that changes no files', () => {
+  it('is in the log with its answer, also from Antigravity, which only writes it to its session file', () => {
+    const dir = project();
+    const file = join(temp(), 'transcript.jsonl');
+    const both = { conversationId: 'c', transcriptPath: file, modelName: 'model-x' };
+    fire(dir, 'antigravity', {
+      ...both,
+      hookEventName: 'PreInvocation',
+      invocationNum: 0,
+      lastUserInput: 'What is the state of this?',
+    });
+    const now = new Date().toISOString().replace(/\.\d+/, '');
+    const step = (o: object) => JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: now, ...o });
+    writeFileSync(
+      file,
+      [
+        step({ created_at: '2026-01-01T00:00:00Z', content: 'An older answer.' }),
+        step({ type: 'USER_INPUT', content: 'What is the state of this?' }),
+        step({ content: '', tool_calls: [{ name: 'run_command' }] }),
+        step({ content: '### State\nThe shop is ready and all tests pass.' }),
+      ].join('\n'),
+    );
+    fire(dir, 'antigravity', { ...both, hookEventName: 'Stop', fullyIdle: true });
+    expect(log(dir)[0]).toMatchObject({
+      tool: 'Antigravity',
+      said: expect.stringContaining('all tests pass'),
+      files: [],
+    });
+    expect(ok(cli(dir, ['log'])).stdout).toMatch(
+      /"What is the state of this\?"\n {2}answer: The shop is ready/,
+    );
+    expect(log(dir, '--changed').map((c) => c.kind)).toEqual(['start']);
+    expect(ok(cli(dir, ['find', 'shop', 'ready'])).stdout).toContain('What is the state of this?');
+
+    // No answer in the file: it is recorded all the same.
+    fire(dir, 'antigravity', {
+      ...both,
+      transcriptPath: '/nowhere',
+      hookEventName: 'PreInvocation',
+      lastUserInput: 'And now?',
+    });
+    fire(dir, 'antigravity', { ...both, transcriptPath: '/nowhere', hookEventName: 'Stop' });
+    expect(log(dir)[0]).toMatchObject({ prompt: 'And now?' });
   });
 });

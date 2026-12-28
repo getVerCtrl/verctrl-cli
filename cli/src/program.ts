@@ -130,7 +130,9 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .command('log [file]')
     .description('every change, newest first: who made it, the prompt, and the files')
     .option('-n <count>', 'how many to show', count(), 20)
-    .option('--all', 'also the prompts that changed no files')
+    .option('--changed', 'only what changed files, without questions and other prompts that changed none')
+    // Up to 0.2.4 those were left out unless asked for.
+    .addOption(new Option('--all').hideHelp())
     .option('--tool <name>', 'only the changes of one AI tool, for example claude')
     .option('--model <name>', 'only the changes of one model')
     .option('--since <when>', 'from a day (2026-12-27), today, yesterday, or how long ago: 5h, 3d, 2w')

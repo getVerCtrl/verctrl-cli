@@ -563,6 +563,32 @@ export class History {
 
 /** The model named last in a session file: the tools write it next to every answer. */
 export function lastModel(path: unknown): string | undefined {
+  return [...(tail(path) ?? '').matchAll(/"model"\s*:\s*"([^"<\\]{2,80})"/g)].at(-1)?.[1];
+}
+
+/** The last thing Antigravity said since a prompt was given, from the session file it writes. */
+export function lastAnswer(path: unknown, since: string): string | undefined {
+  let said: string | undefined;
+  for (const l of (tail(path) ?? '').split('\n')) {
+    if (!l.includes('"PLANNER_RESPONSE"')) continue;
+    try {
+      const d = JSON.parse(l) as { type?: string; content?: string; created_at?: string };
+      // Its clock has whole seconds.
+      if (
+        d.type === 'PLANNER_RESPONSE' &&
+        d.content?.trim() &&
+        Date.parse(d.created_at ?? '') >= Date.parse(since) - 1000
+      )
+        said = d.content;
+    } catch {
+      // The first line of the part that was read can be cut off.
+    }
+  }
+  return said;
+}
+
+/** The end of a file: session files grow to many megabytes. */
+function tail(path: unknown): string | undefined {
   if (typeof path !== 'string' || !existsSync(path)) return undefined;
   const size = statSync(path).size;
   const n = Math.min(size, 512 * 1024);
@@ -573,5 +599,5 @@ export function lastModel(path: unknown): string | undefined {
   } finally {
     closeSync(fd);
   }
-  return [...buf.toString().matchAll(/"model"\s*:\s*"([^"<\\]{2,80})"/g)].at(-1)?.[1];
+  return buf.toString();
 }
