@@ -9,14 +9,66 @@ reached and results partial, too many scenarios errored or unverified, a provide
 Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCTRL_TOKEN` is set with
 `--ci --push`. No telemetry.
 
-## Commands
+## The history of a project
+
+`verctrl init` starts recording, in any project and with no account: every prompt you give an AI coding tool, the
+tool and model that got it, and every line it changed. Your own edits are recorded as yours.
 
 | Command | What it does |
 |---|---|
-| `init [--force] [--name]` | Detects every model your code names (TypeScript, JavaScript, Python), prompts (`*.prompt.md`, `prompts/`, `system.md`, or in code), tool schemas (Anthropic or OpenAI JSON under `tools/`, or a plain list in code), MCP configs, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Succeeds on any repo. |
+| `init [--no-connect] [--no-history]` | Keeps the files as they are now, imports the prompts your AI tools saved before (marked below), adds the commits of your git history, and connects the tools on this machine. If your app has AI inside, it also sets up the tracking described under Commands. Safe to run again. |
+| `log [file] [-n N] [--all] [--tool <name>] [--model <name>]` | Every change, newest first: when, which AI and model or you, the prompt, and the files. `--all` adds prompts that changed no files. |
+| `show <id>` | One change: the full prompt, what the AI said when it was done, and every line. |
+| `why <file>:<line>` | The prompt, AI and model behind a line (`:12`), some lines (`:12-20`), or a whole file. |
+| `undo <id>` | Takes one change back and keeps everything after it. Refuses, and changes nothing, when later changes touched the same lines. |
+| `restore <id> [file]` | Puts the project, or one file, back as it was right after a change. Your work so far is recorded first, so this can be undone too. |
+| `status` | Which tools are recorded, and the last change. |
+| `off` | Stops recording the AI tools here. What was recorded stays. |
+
+The tools it connects, and the file in your project it adds itself to:
+
+```text
+Claude Code    .claude/settings.local.json  earlier prompts imported
+Antigravity    .agents/hooks.json           earlier prompts imported from agy
+Gemini CLI     .gemini/settings.json        earlier prompts imported; it may ask once whether to trust the hook
+Codex          .codex/hooks.json            approve the two hooks once with /hooks
+Cursor         .cursor/hooks.json           the folder must be trusted
+Copilot        .github/hooks/verctrl.json   the folder must be trusted; it does not tell its model
+```
+
+In VS Code, use them as you always do: Claude Code shares its hooks between its panel and the terminal. Copilot's
+hooks are a preview feature of VS Code.
+
+**Apps built on a website** (Lovable, Bolt, v0, Replit, Base44). Connect the project to GitHub in the builder, clone it,
+and run `verctrl init` in the clone. After each `git pull`, `log` shows the commits the builder pushed, the lines they
+changed, and the builder's name when the commit is signed with it. The prompt and the model are not in those commits, so
+verCtrl cannot show them.
+
+**Before `init`.** `log` also lists your earlier git commits. Their AI tool and model are shown when the commit names
+them, as Claude Code's co-author line does.
+
+**How it works.** The tool starts a small recorder when you send a prompt and when its work is done. Each time, the
+recorder compares every file with the last snapshot, so changes made by shell commands are seen too. It takes about a
+tenth of a second. If it fails, the tool carries on, and the reason is in `.verctrl/history/errors.log`.
+
+**Where it is.** In `.verctrl/history`, on this machine only. It is a git store of its own: your project's git, its
+branches and its `git status` are not touched. Keys and passwords in prompts are masked. Files your `.gitignore` names,
+`.env` files, private keys and files over 5 MB are never kept.
+
+**What it cannot know.** When two AI tools work at the same moment, a change can be counted for the wrong one; `log`
+says so. Edits you make while an AI is working count as its. Imported prompts list the files the tool noted, which can
+miss files changed by shell commands. Work in another git worktree is not recorded.
+
+## Commands
+
+These follow the AI inside your app, when it has one.
+
+| Command | What it does |
+|---|---|
+| `init [--force] [--name]` | Detects every model your code names (TypeScript, JavaScript, Python), prompts (`*.prompt.md`, `prompts/`, `system.md`, or in code), tool schemas (Anthropic or OpenAI JSON under `tools/`, or a plain list in code), MCP configs, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Only where the app calls an AI model; `--force` sets it up anyway. |
 | `commit [-m msg]` | Re-reads the components, writes `agent.lock` and stores every file in the local blob store. With `-m` inside git, also makes a git commit of the lockfiles, config, component files and the files `init` and `ci` wrote, and of nothing else you have staged. |
 | `status` | What changed since the last snapshot, in plain words: the model, prompt, tools, knowledge, policies, rules, and any tracked source file. |
-| `log [--models] [-n N]` | Every version of your app, from the git history of `agent.lock` and the snapshots on this machine: its model, what changed, who changed it (co-authors included), and its last rehearsal here. `--models` shows only the versions that changed a model. |
+| `versions [--models] [-n N]` | Every version of your app, from the git history of `agent.lock` and the snapshots on this machine: its model, what changed, who changed it (co-authors included), and its last rehearsal here. `--models` shows only the versions that changed a model. |
 | `branch <name>` | `git checkout -b <name>`. |
 | `diff <a>...<b>` / `diff <a> [b]` | Structural diff of two snapshots (git refs or snapshot hashes, 5+ characters), the change types, and the world diff when both have a `world.lock`. `b` defaults to the working tree. |
 | `explain <ref>` | Plain-English description of a snapshot, or of the world (`explain w-3`). |

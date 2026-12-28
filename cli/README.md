@@ -13,6 +13,34 @@ Open source, and it runs on your own machine.
 
 [Full guide on GitHub](https://github.com/getVerCtrl/verctrl-cli#readme) · [Docs](https://verctrl.com/docs/) · [Live examples](https://verctrl.com/demo)
 
+## Know how your project was built
+
+In any project, with no account and no keys:
+
+```sh
+npx verctrl init              # start recording, and import the prompts you gave before
+```
+
+Then keep working with Claude Code, Antigravity, Cursor, GitHub Copilot, Gemini CLI or Codex. verCtrl records every prompt, the model that got it
+and every line it changed, and keeps your own edits apart:
+
+```
+f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
+  "Let people pay by card at checkout"
+  3 files +84 -12  src/checkout.ts, src/pay.ts, test/pay.test.ts
+
+6d19819  2026-12-28 12:15  you
+  1 file +1 -0  src/checkout.ts
+```
+
+```sh
+npx verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
+npx verctrl show f563517      # the full prompt and every line it changed
+npx verctrl undo f563517      # take one change back, keep the rest
+```
+
+It all stays on your machine, apart from your project's git.
+
 ## Try it in 60 seconds, no keys needed
 
 ```sh
@@ -62,7 +90,7 @@ anything.
 The model is read from your code, so changing one word in one file shows up as a change:
 
 ```sh
-npx verctrl log --models               # every model your app has used: when, who changed it, how it did
+npx verctrl versions --models          # every model your app has used: when, who changed it, how it did
 npx verctrl compare <model> <model>    # your app on other models: same, better, worse and price
 npx verctrl rollback                   # back to the version before
 ```

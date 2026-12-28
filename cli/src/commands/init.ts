@@ -2,15 +2,22 @@ import { existsSync } from 'node:fs';
 import { appendFile, readFile } from 'node:fs/promises';
 import { stringify } from 'yaml';
 import type { Ctx } from '../context.js';
-import { type FoundModel, modelEnvInSource } from '../models.js';
+import { type FoundModel, modelEnvInSource, sdkProvider } from '../models.js';
 import { loadRules, type Repo, writeFileEnsured } from '../repo.js';
-import { appCode, type CodeFile, isAppFile, isSideFile, modelFiles } from '../scan.js';
+import { appCode, type CodeFile, isAppFile, isSideFile, modelFiles, usesAi } from '../scan.js';
 import { parseToolFile, workingTree } from '../snapshot.js';
 import { findInSource } from '../source-values.js';
+import { startHistory } from './history.js';
 import { commitSnapshot } from './snapshot.js';
 
 const SHARED_LINE = '!.verctrl/scenarios/scenarios.jsonl';
-const GITIGNORE = ['.verctrl/scenarios/', '.verctrl/blobs/', '.verctrl/cache/', '.verctrl/runs/'];
+const GITIGNORE = [
+  '.verctrl/scenarios/',
+  '.verctrl/blobs/',
+  '.verctrl/cache/',
+  '.verctrl/runs/',
+  '.verctrl/history/',
+];
 
 interface Detected {
   prompt: string[];
@@ -18,7 +25,11 @@ interface Detected {
   knowledge: { path: string }[];
   context: string[];
   deps?: string;
+  /** False when nothing in the project shows a prompt, a tool or a call to a model. */
+  ai: boolean;
   provider: 'anthropic' | 'openai' | 'google' | 'openai-compatible';
+  /** The provider is a placeholder: nothing in the project says which one it is. */
+  providerUnknown: boolean;
   runtime: 'anthropic-tools' | 'openai-chat' | 'http';
   traces?: { format: 'otel' | 'langfuse' | 'langsmith' | 'chat'; path: string };
   todo: string[];
@@ -80,6 +91,10 @@ export async function detect(repo: Repo): Promise<Detected> {
   const hasGoogle = /@google\/gen|google-genai|google-generativeai|@ai-sdk\/google/.test(manifests);
   if (!hasAnthropic && hasOpenai) provider = 'openai';
   else if (!hasAnthropic && hasGoogle) provider = 'google';
+  const named = hasAnthropic || hasOpenai || hasGoogle;
+  const sdk = code.map((f) => sdkProvider(f.text)).find((x) => x) as Detected['provider'] | undefined;
+  if (sdk && !named) provider = sdk;
+  let providerUnknown = !sdk && !named;
   // Most agents keep the prompt and the tool list in code: read them where they are (path#name).
   // A prompt in a file that talks to a model comes before one that only looks like a prompt.
   const talking = code.filter((f) => f.ai || f.models.length);
@@ -116,6 +131,7 @@ export async function detect(repo: Repo): Promise<Detected> {
     const best = (at ? [...ranked].sort((a, b) => a.d - b.d) : ranked)[0] as (typeof ranked)[number];
     model = { ...best.m, file: first.path, nth: best.i + 1 };
     provider = best.m.provider as Detected['provider'];
+    providerUnknown = false;
   } else
     for (const f of files) {
       modelEnv ??= modelEnvInSource(f.text, f.path) ?? undefined;
@@ -152,7 +168,12 @@ export async function detect(repo: Repo): Promise<Detected> {
       'runtime.start and runtime.turn_url: the command that starts your agent server and its turn endpoint (see docs/CLI.md, http runtime)',
     );
   }
-  if (!prompt.length)
+  const more = found.filled.length > 4 ? ` and ${found.filled.length - 4} more` : '';
+  if (!prompt.length && found.filled.length)
+    todo.push(
+      `components.prompt: your prompts have values filled in while the app runs (${found.filled.slice(0, 4).join(', ')}${more}), so verCtrl cannot read them as they are sent. Put the part that never changes in a file or a constant and list it here, or use the http runtime, which runs your own code (see https://verctrl.com/docs/cli)`,
+    );
+  else if (!prompt.length)
     todo.push(
       'components.prompt: the system prompt, as a file (prompts/system.md) or a constant in your code (src/agent.ts#SYSTEM_PROMPT)',
     );
@@ -177,7 +198,19 @@ export async function detect(repo: Repo): Promise<Detected> {
       path: traceFile.split('/')[0] ?? 'traces',
     };
 
+  if (providerUnknown && !modelEnv)
+    todo.push(
+      'components.model: no model was found in your code. Set provider and name here, or name_env if the name comes from an environment variable',
+    );
+  const ai =
+    prompt.length + tools.length + mcp.length + found.filled.length > 0 ||
+    named ||
+    /"agent:serve"/.test(manifests) ||
+    (await usesAi(src, all, code));
+
   return {
+    ai,
+    providerUnknown,
     prompt,
     tools: tools.length
       ? [
@@ -229,13 +262,29 @@ function modelConfig(d: Detected) {
 export async function initCommand(
   repo: Repo,
   ctx: Ctx,
-  opts: { force?: boolean; name?: string },
+  opts: { force?: boolean; name?: string; history?: boolean; connect?: boolean },
 ): Promise<void> {
+  const history =
+    opts.history === false
+      ? null
+      : await startHistory(repo, ctx, opts.connect === false ? { connect: false } : {});
   const cfgPath = repo.path('.verctrl', 'config.yaml');
   if (existsSync(cfgPath) && !opts.force) {
     ctx.log(`.verctrl/config.yaml already exists. Creating a snapshot from it (use --force to re-detect).`);
   } else {
     const d = await detect(repo);
+    if (!d.ai && !opts.force) {
+      ctx.log('');
+      ctx.log(`see it: verctrl log   why a line is there: verctrl why <file>:<line>`);
+      ctx.log(
+        ctx.c.dim(
+          'No AI inside this app was found, so there is no prompt or model of its own to track. If there is: verctrl init --force',
+        ),
+      );
+      ctx.result({ history, agent: null });
+      return;
+    }
+    ctx.log('');
     const pkg = await readFile(repo.path('package.json'), 'utf8')
       .then((t) => JSON.parse(t) as { name?: string })
       .catch(() => ({ name: undefined }));
@@ -302,14 +351,20 @@ export async function initCommand(
       );
     ctx.log(`${ctx.c.bold('Wrote .verctrl/config.yaml')} for agent "${agent}"`);
     ctx.log(
-      `  runtime ${d.runtime}, model ${d.provider}/${d.model ? `${d.model.name} (from ${d.model.file}:${d.model.line}${d.model.env ? `, or $${d.model.env}` : ''})` : `name from $${d.modelEnv ?? 'AGENT_MODEL'}`}`,
+      `  runtime ${d.runtime}, model ${
+        d.model
+          ? `${d.provider}/${d.model.name} (from ${d.model.file}:${d.model.line}${d.model.env ? `, or $${d.model.env}` : ''})`
+          : d.providerUnknown && !d.modelEnv
+            ? ctx.c.worse('not found')
+            : `${d.providerUnknown ? '' : `${d.provider}, `}name from $${d.modelEnv ?? 'AGENT_MODEL'}`
+      }`,
     );
     if (d.code.length) ctx.log(`  code that chooses a model: ${d.code.join(', ')}`);
     ctx.log(
       `  prompt ${d.prompt.length ? `${d.prompt.join(', ')}${d.inCode.prompt ? ' (read from your code)' : ''}` : ctx.c.worse('not found')}`,
     );
     ctx.log(
-      `  tools ${d.tools.length ? `${d.tools.join(', ')}${d.inCode.tools ? ' (read from your code)' : ''}` : ctx.c.worse('not found')}`,
+      `  tools ${d.tools.length ? `${d.tools.join(', ')}${d.inCode.tools ? ' (read from your code)' : ''}` : 'none found'}`,
     );
     if (d.knowledge.length) ctx.log(`  knowledge ${d.knowledge.map((k) => k.path).join(', ')}`);
     if (d.context.length) ctx.log(`  context ${d.context.join(', ')}`);

@@ -212,8 +212,18 @@ export function readSourceValue(text: string, name: string): Literal | undefined
 function literalAt(text: string, at: number): Literal | undefined {
   const r = new Reader(text);
   r.i = at;
-  const v = r.value();
+  let v = r.value();
   if (v === undefined) return undefined;
+  // A prompt written as a list of lines: ['…', '…'].join('\n').
+  const join = /^\s*\.join\(\s*/.exec(text.slice(r.i));
+  if (join && Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+    r.i += join[0].length;
+    const sep = r.string();
+    r.ws();
+    if (sep === null || text[r.i] !== ')') return undefined;
+    r.i++;
+    v = v.join(sep);
+  }
   // What follows must end the expression (`as const`, `satisfies X`, `;` or the next statement), not
   // continue it (a call, a property, an operator): then the value is not this literal alone.
   r.ws();
@@ -223,15 +233,21 @@ function literalAt(text: string, at: number): Literal | undefined {
 export interface SourceFindings {
   prompts: { ref: string; chars: number }[];
   tools: { ref: string; count: number }[];
+  /** Prompts with values filled in while the app runs, as `path:line`: they cannot be read as they are sent. */
+  filled: string[];
 }
 
 const PROMPT_NAME =
   /^([a-z]+_)*(system_?prompt|system_?message|system|instructions?|prompt|system_?instructions?|agent_?prompt)$/i;
 const TOOLS_NAME = /^(tools|tool_?defs|tool_?definitions|tool_?schemas|functions|tools_?list)$/i;
 
+/** A prompt with values in it: `… ${value} …` in JavaScript, f"… {value} …" in Python. */
+const FILLED =
+  /(?:^|[\n{,(])[ \t]*(?:export\s+)?(?:(?:const|let|var)\s+)?["']?([A-Za-z_$][\w$]*)["']?\s*[:=]\s*(?:`(?=(?:[^`\\]|\\.){0,20000}?\$\{)|[rR]?[fF][rR]?(?=["']))/g;
+
 /** Prompts and tool lists written in an agent's source files (for `verctrl init`). */
 export function findInSource(files: { path: string; text: string }[]): SourceFindings {
-  const out: SourceFindings = { prompts: [], tools: [] };
+  const out: SourceFindings = { prompts: [], tools: [], filled: [] };
   for (const { path, text } of files) {
     const names = new Set(
       [
@@ -242,9 +258,12 @@ export function findInSource(files: { path: string; text: string }[]): SourceFin
     );
     // Given straight to the call: generateText({ system: '…' }), Agent(instructions="…").
     for (const m of text.matchAll(
-      /[{,(\n]\s*(system|instructions|systemInstruction|system_instruction)\s*[:=]\s*["'`]/g,
+      /[{,(\n]\s*(system|instructions|systemInstruction|system_instruction)\s*[:=]\s*["'`[]/g,
     ))
       names.add(m[1] as string);
+    for (const m of text.matchAll(FILLED))
+      if (PROMPT_NAME.test(m[1] as string))
+        out.filled.push(`${path}:${text.slice(0, m.index + m[0].length).split('\n').length}`);
     for (const name of names) {
       if (PROMPT_NAME.test(name)) {
         const v = readSourceValue(text, name);

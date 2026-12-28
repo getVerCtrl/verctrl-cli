@@ -1,9 +1,20 @@
+import { existsSync } from 'node:fs';
 import { ExitCode } from '@verctrl/core';
 import { BudgetExceededError, fsCache, LlmClient, resolveModel } from '@verctrl/llm';
 import { STARTER_RULES } from '@verctrl/rules';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import { ciCommand } from './commands/ci.js';
 import { compareCommand, evalCommand, showCommand } from './commands/eval.js';
+import {
+  historyLog,
+  historyStatus,
+  type LogOptions,
+  restore,
+  showChange,
+  stopRecording,
+  undo,
+  why,
+} from './commands/history.js';
 import { initCommand } from './commands/init.js';
 import { logCommand } from './commands/log.js';
 import { rulesAdd, rulesList, rulesTest } from './commands/rules.js';
@@ -20,6 +31,7 @@ import {
 import { incidentAdd, tracesImport, worldBuild, worldStatus } from './commands/world.js';
 import { type Ctx, makeCtx } from './context.js';
 import { applyDotenv } from './dotenv.js';
+import { History } from './history.js';
 import { findRepo, initRepo, loadConfig, UsageError } from './repo.js';
 import { VERSION } from './version.js';
 
@@ -43,7 +55,7 @@ const usd = (v: string): number => {
 
 export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   const program = new Command('verctrl')
-    .description('Change your AI app without breaking it: rehearse every change before you publish.')
+    .description('Every change to your project: which AI made it, from which prompt, and what it changed.')
     .version(VERSION, '-v, --version', 'print the verctrl version')
     .option('--json', 'machine-readable output on stdout')
     .option('--no-color', 'no colour in output')
@@ -102,14 +114,48 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
 
   program
     .command('init')
-    .description('detect the agent, write .verctrl/config.yaml, create agent.lock')
-    .option('--force', 're-detect even if a config exists')
-    .option('--name <agent>', 'agent name')
+    .description('start recording this project: every prompt, the AI and model that got it, and what changed')
+    .option('--force', 'look for the AI inside your app again, or set it up where none was found')
+    .option('--name <agent>', 'name of the AI app, when there is one')
+    .option('--no-connect', 'do not connect the AI coding tools on this machine')
+    .option('--no-history', 'only set up the AI inside your app')
     .action(
-      wrap(async (ctx, o) =>
-        initCommand(await initRepo(cwd()), ctx, o as { force?: boolean; name?: string }),
+      wrap(async (ctx, o) => initCommand(await initRepo(cwd()), ctx, o as Parameters<typeof initCommand>[2])),
+    );
+  program
+    .command('log [file]')
+    .description('every change, newest first: who made it, the prompt, and the files')
+    .option('-n <count>', 'how many to show', count(), 20)
+    .option('--all', 'also the prompts that changed no files')
+    .option('--tool <name>', 'only the changes of one AI tool, for example claude')
+    .option('--model <name>', 'only the changes of one model')
+    .action(
+      wrap(async (ctx, file, o) =>
+        historyLog(await repo(), ctx, cwd(), file as string | undefined, o as LogOptions),
       ),
     );
+  program
+    .command('why <file:line>')
+    .description('the prompt, AI and model behind a line (file:12, file:12-20) or a file')
+    .action(wrap(async (ctx, target) => why(await repo(), ctx, cwd(), target as string)));
+  program
+    .command('undo <id>')
+    .description('take one change back and keep everything after it')
+    .option('--force', 'even while an AI tool is working')
+    .action(wrap(async (ctx, id, o) => undo(await repo(), ctx, id as string, o as { force?: boolean })));
+  program
+    .command('restore <id> [file]')
+    .description('put the project, or one file, back as it was right after a change')
+    .option('--force', 'even while an AI tool is working')
+    .action(
+      wrap(async (ctx, id, file, o) =>
+        restore(await repo(), ctx, cwd(), id as string, file as string | undefined, o as { force?: boolean }),
+      ),
+    );
+  program
+    .command('off')
+    .description('stop recording the AI tools here, and keep what was recorded')
+    .action(wrap(async (ctx) => stopRecording(await repo(), ctx)));
 
   program
     .command('commit')
@@ -126,10 +172,19 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
 
   program
     .command('status')
-    .description('what changed since the last snapshot, in plain words')
-    .action(wrap(async (ctx) => statusCommand(await repo(), ctx)));
+    .description('what is being recorded, and what changed in the AI inside your app')
+    .action(
+      wrap(async (ctx) => {
+        const r = await repo();
+        const history = new History(r.root).exists ? historyStatus(r, ctx) : null;
+        if (history && !existsSync(r.path('.verctrl', 'config.yaml'))) return ctx.result({ history });
+        if (history) ctx.log('');
+        await statusCommand(r, ctx);
+        if (history) ctx.result({ ...(ctx.output as object), history });
+      }),
+    );
   program
-    .command('log')
+    .command('versions')
     .description('every version of your app: its model, what changed, who changed it, and how it did')
     .option('--models', 'only the versions that changed a model')
     .option('-n <count>', 'how many versions to show', count(), 20)
@@ -315,12 +370,16 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     );
 
   program
-    .command('show [run]')
-    .description("show a run's report (default: the last run)")
+    .command('show [id]')
+    .description(
+      'one change with its full prompt and every line, or the report of a rehearsal (default: the last one)',
+    )
     .option('--worse', 'worse episodes with before and after')
     .action(
       wrap(async (ctx, run, o) =>
-        showCommand(await repo(), ctx, run as string | undefined, o as { worse?: boolean }),
+        /^[0-9a-f]{4,40}$/i.test(String(run ?? ''))
+          ? showChange(await repo(), ctx, run as string, {})
+          : showCommand(await repo(), ctx, run as string | undefined, o as { worse?: boolean }),
       ),
     );
 

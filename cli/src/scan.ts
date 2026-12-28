@@ -1,4 +1,4 @@
-import { AI_IMPORT, type FoundModel, modelEnvInSource, modelsInSource } from './models.js';
+import { AI_IMPORT, type FoundModel, looksLikeAi, modelEnvInSource, modelsInSource } from './models.js';
 import type { SnapshotSource } from './snapshot.js';
 import { isSourceFile } from './source-values.js';
 
@@ -31,6 +31,20 @@ export async function appCode(src: SnapshotSource, all: string[], side = false):
     out.push({ path, text, models: modelsInSource(text, path), ai: AI_IMPORT.test(text) });
   }
   return out;
+}
+
+const ANY_LANGUAGE =
+  /\.(go|rb|php|java|kt|kts|cs|rs|swift|scala|ex|exs|dart|vue|svelte|astro|ipynb|sh|lua|cpp|cc|r|jl|clj)$/i;
+
+/** Whether anything in the project talks to an AI model, in whatever language it is written. */
+export async function usesAi(src: SnapshotSource, all: string[], code: CodeFile[]): Promise<boolean> {
+  if (code.some((f) => f.ai || f.models.length || looksLikeAi(f.text, f.path))) return true;
+  const others = all.filter((f) => ANY_LANGUAGE.test(f) && isAppFile(f));
+  for (const path of others.slice(0, MAX_FILES)) {
+    const text = await src.read(path);
+    if (text && text.length <= 2_000_000 && looksLikeAi(text, path)) return true;
+  }
+  return false;
 }
 
 /** A price list or a model picker names many models and is not where the app chooses one. */

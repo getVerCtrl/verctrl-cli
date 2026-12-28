@@ -172,7 +172,7 @@ export async function logCommand(
   if (shown.length < all.length)
     ctx.log(
       ctx.c.dim(
-        `${shown.length} of ${all.length} versions${opts.models ? ' (those that changed a model)' : ''}. More: verctrl log -n ${all.length}`,
+        `${shown.length} of ${all.length} versions${opts.models ? ' (those that changed a model)' : ''}. More: verctrl versions -n ${all.length}`,
       ),
     );
   ctx.log(ctx.c.dim('go back to one: verctrl checkout <version>   compare two: verctrl diff <a> <b>'));

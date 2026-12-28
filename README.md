@@ -27,6 +27,34 @@ Open source, and it runs on your own machine.
 - **A safe copy of your agent's world.** Tools answer from recordings, so nobody gets refunded by a test.
 - **Runs on your machine**, with your own model keys. No account and no telemetry.
 
+## Know how your project was built
+
+In any project, with no account and no keys:
+
+```sh
+npx verctrl init              # start recording, and import the prompts you gave before
+```
+
+Then keep working with Claude Code, Antigravity, Cursor, GitHub Copilot, Gemini CLI or Codex. verCtrl records every prompt, the model that got it
+and every line it changed, and keeps your own edits apart:
+
+```
+f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
+  "Let people pay by card at checkout"
+  3 files +84 -12  src/checkout.ts, src/pay.ts, test/pay.test.ts
+
+6d19819  2026-12-28 12:15  you
+  1 file +1 -0  src/checkout.ts
+```
+
+```sh
+npx verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
+npx verctrl show f563517      # the full prompt and every line it changed
+npx verctrl undo f563517      # take one change back, keep the rest
+```
+
+It all stays on your machine, apart from your project's git.
+
 ## Why
 
 A one-line prompt edit can fix the tone and quietly break your refund policy. Nothing crashes, no test
@@ -166,7 +194,7 @@ Model calls are cached, so running the same thing again costs nothing. `--budget
 The model is read from your code, so changing one word in one file shows up as a change:
 
 ```sh
-npx verctrl log --models               # every model your app has used: when, who changed it, how it did
+npx verctrl versions --models          # every model your app has used: when, who changed it, how it did
 npx verctrl compare <model> <model>    # your app on other models: same, better, worse and price
 npx verctrl rollback                   # back to the version before
 ```
@@ -237,9 +265,11 @@ everything else, `npx verctrl eval --ci` is enough. [CI recipes →](https://ver
 
 | Command | What it does |
 |---|---|
-| `init` | Finds your agent and creates `agent.lock` |
+| `init` | Starts recording, and finds the AI inside your app |
+| `log` · `show` · `why` | Every change: its AI, model, prompt and lines |
+| `undo` · `restore` | Take one change back, or go back to a moment |
 | `status` · `diff` · `explain` | What changed, in plain words |
-| `log` | Every version: its model, what changed, who changed it, how it did |
+| `versions` | Every version of your AI app: its model, what changed, who changed it, how it did |
 | `commit` · `checkout` · `rollback` | Save a version, or go back to one |
 | `traces import` | Import and mask real conversations |
 | `world build` · `world status` | Build and inspect the simulated world |

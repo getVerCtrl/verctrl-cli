@@ -91,14 +91,14 @@ describe('a model switched in the code is a change', () => {
     edit(dir, 'src/agent.ts', 'Be brief.', 'Be brief and kind.');
     ok(cli(dir, ['commit', '-m', 'kinder']));
 
-    const log = cli(dir, ['--json', 'log']).json as { versions: Record<string, unknown>[] };
+    const log = cli(dir, ['--json', 'versions']).json as { versions: Record<string, unknown>[] };
     expect(log.versions.map((v) => [v.model, v.message])).toEqual([
       ['anthropic/claude-haiku-5-5', 'kinder'],
       ['anthropic/claude-haiku-5-5', 'cheaper model'],
       ['anthropic/claude-sonnet-5-5', 'first'],
     ]);
     expect(log.versions[1]).toMatchObject({ author: 'test', with: ['Some Assistant'], model_changed: true });
-    const models = cli(dir, ['--json', 'log', '--models']).json as { versions: { message: string }[] };
+    const models = cli(dir, ['--json', 'versions', '--models']).json as { versions: { message: string }[] };
     expect(models.versions.map((v) => v.message)).toEqual(['cheaper model', 'first']);
     expect(JSON.stringify(log)).not.toContain('a@example.com');
 
@@ -202,7 +202,7 @@ describe('setting up a real project', () => {
     edit(bot, 'src/agent.ts', 'claude-sonnet-5-5', 'claude-haiku-5-5');
     expect(cli(join(bot, 'src'), ['status']).stdout).toContain('claude-haiku-5-5');
     ok(cli(bot, ['commit', '-m', 'two']));
-    expect((cli(bot, ['--json', 'log']).json as { versions: unknown[] }).versions).toHaveLength(2);
+    expect((cli(bot, ['--json', 'versions']).json as { versions: unknown[] }).versions).toHaveLength(2);
     ok(cli(bot, ['ci', 'github']));
     expect(readFileSync(join(dir, '.github/workflows/verctrl-apps-bot.yml'), 'utf8')).toContain(
       'world: "apps/bot"',

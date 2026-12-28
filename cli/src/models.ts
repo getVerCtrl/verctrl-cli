@@ -147,6 +147,30 @@ export function providerFor(name: string, configured: Provider): Provider {
   return own && own !== 'openai-compatible' ? own : configured;
 }
 
+/** The company whose SDK a file imports. A framework that reaches many of them says nothing. */
+export function sdkProvider(text: string): Provider | null {
+  if (
+    /["'\s(]@anthropic-ai\/|@ai-sdk\/anthropic|\b(?:from|import) anthropic\b|langchain[_/-]anthropic/.test(
+      text,
+    )
+  )
+    return 'anthropic';
+  if (/@google\/gen|google\.gen|google import genai|@ai-sdk\/google|langchain[_/-]google/.test(text))
+    return 'google';
+  if (
+    /(?:from|require\(|import)\s*["']openai["'/]|@ai-sdk\/openai["']|\b(?:from|import) openai\b|langchain[_/-]openai/.test(
+      text,
+    )
+  )
+    return 'openai';
+  return null;
+}
+
+/** Any sign of an AI model, in any language: an SDK, a service's address, a model of a known family. */
+const AI_SIGN =
+  /\b(anthropic|openai|azureopenai|chatopenai|generativelanguage|generativeai|genai|aiplatform|bedrock-?runtime|langchain\w*|langgraph|litellm|llamaindex|semantickernel|spring\.ai|ollama|openrouter|huggingface|mistralai|vllm|chat\/completions|11434)\b|\b(gemini|gpt)-\d|\bclaude-[a-z]*-?\d|\bAI\.run\(/i;
+export const looksLikeAi = (source: string, path: string) => AI_SIGN.test(withoutComments(source, path));
+
 export const AI_IMPORT =
   /(?:from|import|require\()\s*\(?["']?(?:@anthropic-ai\/|anthropic\b|openai\b|@google\/gen|google\.gen|google import genai|@ai-sdk\/|ai["']|langchain|@langchain|llama_index|llamaindex|litellm|groq|mistralai|@mistralai|ollama|@openrouter|pydantic_ai|agents\b|@openai\/agents|google\.adk|@google\/adk|@mastra\/|crewai)/;
 
@@ -293,6 +317,8 @@ export function modelsInSource(source: string, path: string): FoundModel[] {
     if (!known && !(usesAi && (viaCall || (nextToModel && /[-\d]/.test(name))) && !/^[A-Z_]+$/.test(name)))
       continue;
     if (OTHER_KIND.test(name)) continue;
+    // The key of a table ({'model-a': {in: 4, out: 20}}) is a price list, not a choice.
+    if (/^\s*:/.test(text.slice(at + m[0].length, at + m[0].length + 20)) && /[{,]\s*$/.test(whole)) continue;
     const base = baseFor(clients, text, at);
     let provider: Provider = viaCall ?? family ?? 'openai-compatible';
     if (provider === 'openai' && base) provider = 'openai-compatible';

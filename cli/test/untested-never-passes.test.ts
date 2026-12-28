@@ -377,7 +377,7 @@ S(('127.0.0.1', int(os.environ['PORT'])), H).serve_forever()
 });
 
 it('a link to nowhere does not stop init', () => {
-  const dir = project({ 'package.json': '{"name":"x"}' });
+  const dir = project({ 'package.json': '{"name":"x","dependencies":{"openai":"^6.0.0"}}' });
   symlinkSync('nowhere', join(dir, 'dangling.ts'));
   ok(cli(dir, ['init']));
 });

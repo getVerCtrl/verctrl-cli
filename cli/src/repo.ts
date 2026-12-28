@@ -17,12 +17,12 @@ export interface Repo {
   path(...p: string[]): string;
 }
 
-/** The repo root: nearest directory with .verctrl, else the git root, else the working directory. */
+/** The repo root: nearest directory verCtrl was set up in, else the git root, else the working directory. */
 export async function findRepo(cwd = process.cwd()): Promise<Repo> {
   let d = resolve(cwd);
   let found: string | null = null;
   for (;;) {
-    if (existsSync(join(d, '.verctrl', 'config.yaml'))) {
+    if (['config.yaml', 'history/store'].some((f) => existsSync(join(d, '.verctrl', f)))) {
       found = d;
       break;
     }
