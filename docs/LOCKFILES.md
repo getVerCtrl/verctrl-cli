@@ -1,5 +1,8 @@
 # Lockfiles
 
+For apps that use AI themselves: `agent.lock` says exactly what the app's AI is made of, and `world.lock` what it is tested
+against. A project that only records its history has neither.
+
 `agent.lock` and `world.lock` are YAML, written by the CLI, never by hand. JSON Schemas:
 `oss/core/schemas/agent-lock.schema.json`, `world-lock.schema.json` (also `config.schema.json`,
 `rules.schema.json`).
@@ -67,6 +70,7 @@ conversation is detected in) changes the world, as it should. Calibration is wri
 
 ```
 agent.lock, world.lock          committed
+.verctrl/history/               gitignored: the recorded prompts and changes, never uploaded
 .verctrl/config.yaml            committed, human-edited
 .verctrl/rules.yaml             committed
 .verctrl/twins/                 committed

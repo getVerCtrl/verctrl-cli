@@ -1,4 +1,6 @@
-# verctrl CLI
+# CLI reference
+
+Every command of `verctrl`. New here? The [developer quickstart](quickstart-developers.html) has the few you need.
 
 Install it once, then use `verctrl` in any project:
 
@@ -12,8 +14,8 @@ To try it without installing, put `npx` in front of a command: `npx verctrl init
 **Exit codes:** `0` pass, `1` blocked or regression, `2` usage error, `3` infrastructure error (budget
 reached and results partial, too many scenarios errored or unverified, a provider down).
 
-Nothing is sent to verCtrl unless you are logged in and pass `--push`, or `VERCTRL_TOKEN` is set with
-`--ci --push`. No telemetry.
+Nothing is sent to verCtrl unless you log in, or set `VERCTRL_TOKEN`, and use a command marked "Cloud" below, `--push`,
+`--forecast` or `--share`. The history of a project is never sent. No telemetry.
 
 ## The history of a project
 
@@ -28,9 +30,9 @@ tool and model that got it, and every line it changed. Your own edits are record
 | `log [file] [-n N] [--changed] [--tool <name>] [--model <name>] [--since <when>] [--until <when>]` | Every prompt and change, newest first: when, which AI and model or you, the prompt, and the files. Under a very short prompt, such as "yes", and under a question that changed nothing, it shows how the AI answered. `--changed` leaves out prompts that changed no files. `--since` and `--until` take a day (`2026-12-27`), `today`, `yesterday`, or how long ago (`5h`, `3d`, `2w`). |
 | `show <id>` | One change: the full prompt, what the AI said when it was done, and every line. |
 | `why <file>:<line>` | The prompt, AI and model behind a line (`:12`), some lines (`:12-20`), or a whole file. |
-| `undo <id>` | Takes one change back and keeps everything after it. Refuses, and changes nothing, when later changes touched the same lines. |
-| `restore <id> [file]` | Puts the project, or one file, back as it was right after a change. Your work so far is recorded first, so this can be undone too. |
-| `status` | Which tools are recorded, and the last change. |
+| `undo <id> [--force]` | Takes one change back and keeps everything after it. Refuses, and changes nothing, when later changes touched the same lines. Also refuses while an AI tool is working in the project, unless you add `--force`. |
+| `restore <id> [file] [--force]` | Puts the project, or one file, back as it was right after a change. Your work so far is recorded first, so this can be undone too. |
+| `status` | Which tools are recorded, and the last change. "Your own edits only" means no AI tool is connected: run `init`. |
 | `off` | Stops recording the AI tools here. What was recorded stays. |
 | `remove [--yes]` | Takes verCtrl out of the project: disconnects the AI tools and deletes the history and verCtrl's files. It lists them and asks first; `--yes` skips the question. |
 
@@ -100,7 +102,7 @@ These follow the AI inside your app, when it has one.
 
 | Command | What it does |
 |---|---|
-| `init [--force] [--name]` | Detects every model your code names (TypeScript, JavaScript, Python), prompts (`*.prompt.md`, `prompts/`, `system.md`, or in code), tool schemas (Anthropic or OpenAI JSON under `tools/`, or a plain list in code), MCP configs, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Only where the app calls an AI model; `--force` sets it up anyway. |
+| `init [--force] [--name <agent>]` | Detects every model your code names (TypeScript, JavaScript, Python), prompts (`*.prompt.md`, `prompts/`, `system.md`, or in code), tool schemas (Anthropic or OpenAI JSON under `tools/`, or a plain list in code), MCP configs, knowledge folders, policies and the dependency lockfile. Writes `.verctrl/config.yaml` with a `TODO` for anything it could not find, adds the local-state folders to `.gitignore`, and writes `agent.lock`. Only where the app calls an AI model; `--force` sets it up anyway. |
 | `commit [-m msg]` | Re-reads the components, writes `agent.lock` and stores every file in the local blob store. With `-m` inside git, also makes a git commit of the lockfiles, config, component files and the files `init` and `ci` wrote, and of nothing else you have staged. |
 | `status` | What changed since the last snapshot, in plain words: the model, prompt, tools, knowledge, policies, rules, and any tracked source file. |
 | `versions [--models] [-n N]` | Every version of your app, from the git history of `agent.lock` and the snapshots on this machine: its model, what changed, who changed it (co-authors included), and its last rehearsal here. `--models` shows only the versions that changed a model. |
@@ -114,7 +116,7 @@ These follow the AI inside your app, when it has one.
 | `world build --made-up <n> [--about "<text>"] [--budget <usd>]` | For an agent with no traces yet: writes `n` made-up customers from your rules, most of them written to test one rule each. Uses your model key. |
 | `world status` | Scenario counts by intent and language, twin kinds, calibration. |
 | `rules list` | Lists rules with kind, severity and class. |
-| `rules add "<text>"` | Compiles a plain-English rule: a deterministic template when one fits, otherwise a judge with generated examples (`--confirm` to confirm them). Several quoted sentences add several rules. `--library <domain>` (`support`, `commerce`, `booking`, `leads`, `writing`, `documents`, `health`, `education`, `travel`, `internal` or `all`) adds starter rules. |
+| `rules add "<text>" [--severity required\|warn] [--id <id>] [--class <class>]` | Compiles a plain-English rule: a deterministic template when one fits, otherwise a judge with generated examples (`--confirm` to confirm them). Several quoted sentences add several rules. `--library <domain>` (`support`, `commerce`, `booking`, `leads`, `writing`, `documents`, `health`, `education`, `travel`, `internal` or `all`) adds starter rules. |
 | `rules test <id> [-n 50]` | Scores one rule over real recorded conversations, so you can read its failures (real problems or false positives) before relying on it. |
 | `eval` | Rehearses the working tree against the baseline in the pinned world. See below. |
 | `compare <models...>` | Rehearses your app as it is now on other models, one after the other, and prints one line for each: same, better, worse, price. Nothing in your code changes. Takes `--episodes`, `--seed`, `--noise`, `--budget` (for each model), `--concurrency` and `--dry-run`. |
@@ -122,7 +124,7 @@ These follow the AI inside your app, when it has one.
 | `show [run] [--worse]` | A run's report; `--worse` prints every worse episode before and after. |
 | `incident add <id>` | Keeps a failure as a permanent test: the situation id (`s-…`) that reports show, or an episode id. Run `world build` after. |
 | `login`, `logout`, `whoami` | Cloud: device-flow login; the token is kept in the OS keychain, else `~/.config/verctrl/credentials.json` (0600). `VERCTRL_TOKEN` (a project API key) wins in CI. |
-| `push [run] [--world] [--share] [--project]` | Cloud: uploads a run (and the two snapshots; with `--world` also world.lock, rules and the masked scenarios) for a hosted report. In GitHub Actions or GitLab CI it sends the commit and pull or merge request, so Team posts the checks. |
+| `push [run] [--world] [--share] [--project <name>] [--ci]` | Cloud: uploads a run (and the two snapshots; with `--world` also world.lock, rules and the masked scenarios) for a hosted report. In GitHub Actions or GitLab CI it sends the commit and pull or merge request, so Team posts the checks. |
 | `rules pull` | Cloud (Team): writes the rules an admin approved to `.verctrl/rules.yaml`. |
 | `suite pull` | Cloud (Team): pulls the team's shared incidents; then `world build`. |
 | `incident add <id> --share` | Also adds the incident to the team's shared suite. |
@@ -134,7 +136,7 @@ These follow the AI inside your app, when it has one.
 verctrl eval [--baseline <ref|hash>] [--episodes N] [--seed S] [--noise full|sample|off]
              [--gate no-regressions|no-required-failures|report-only] [--budget USD]
              [--model <provider/name>]
-             [--concurrency N] [--dry-run] [--ci] [--push]
+             [--concurrency N] [--dry-run] [--ci] [--push] [--forecast]
 ```
 
 - **Baseline:** the `agent.lock` at the merge base with the target branch: the one your CI names
