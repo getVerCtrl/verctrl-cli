@@ -3,7 +3,8 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { stringify } from 'yaml';
 import type { Ctx } from '../context.js';
 import { type FoundModel, modelEnvInSource, sdkProvider } from '../models.js';
-import { loadRules, type Repo, writeFileEnsured } from '../repo.js';
+import { CLI } from '../name.js';
+import { loadConfig, loadRules, type Repo, writeFileEnsured } from '../repo.js';
 import { appCode, type CodeFile, isAppFile, isSideFile, modelFiles, usesAi } from '../scan.js';
 import { parseToolFile, workingTree } from '../snapshot.js';
 import { findInSource } from '../source-values.js';
@@ -139,7 +140,7 @@ export async function detect(repo: Repo): Promise<Detected> {
   if (provider !== 'anthropic') runtime = 'openai-chat';
   if (existsSync(repo.path('pnpm-workspace.yaml')) || /"workspaces"\s*:/.test(manifests))
     todo.unshift(
-      'this is the top of a repository with several packages: if your AI app is one of them, delete this .verctrl folder and run verctrl init inside its folder',
+      `this is the top of a repository with several packages: if your AI app is one of them, delete this .verctrl folder and run ${CLI} init inside its folder`,
     );
   const names = [...new Set(files.flatMap((f) => f.models.map((m) => m.name)))];
   if (model && names.length > 1)
@@ -270,15 +271,32 @@ export async function initCommand(
       : await startHistory(repo, ctx, opts.connect === false ? { connect: false } : {});
   const cfgPath = repo.path('.verctrl', 'config.yaml');
   if (existsSync(cfgPath) && !opts.force) {
+    // Version 0.1.7 set up this file in projects that have no AI inside, with a model name nobody can give.
+    const cfg = await loadConfig(repo);
+    if (
+      cfg.components.model.name_env === 'AGENT_MODEL' &&
+      !process.env.AGENT_MODEL &&
+      !(await detect(repo)).ai
+    ) {
+      ctx.log('');
+      ctx.log(`see it: ${CLI} log   find a change: ${CLI} find <words>`);
+      ctx.log(
+        ctx.c.dim(
+          `No AI inside this app was found, so .verctrl/config.yaml and agent.lock from an earlier init are not used. You can delete both. If there is AI inside: ${CLI} init --force`,
+        ),
+      );
+      ctx.result({ history, agent: null });
+      return;
+    }
     ctx.log(`.verctrl/config.yaml already exists. Creating a snapshot from it (use --force to re-detect).`);
   } else {
     const d = await detect(repo);
     if (!d.ai && !opts.force) {
       ctx.log('');
-      ctx.log(`see it: verctrl log   why a line is there: verctrl why <file>:<line>`);
+      ctx.log(`see it: ${CLI} log   find a change: ${CLI} find <words>`);
       ctx.log(
         ctx.c.dim(
-          'No AI inside this app was found, so there is no prompt or model of its own to track. If there is: verctrl init --force',
+          `No AI inside this app was found, so there is no prompt or model of its own to track. If there is: ${CLI} init --force`,
         ),
       );
       ctx.result({ history, agent: null });

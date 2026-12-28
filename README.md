@@ -29,11 +29,14 @@ Open source, and it runs on your own machine.
 
 ## Know how your project was built
 
-In any project, with no account and no keys:
+Install it once, then use it in any project, with no account and no keys:
 
 ```sh
-npx verctrl init              # start recording, and import the prompts you gave before
+npm install -g verctrl
+verctrl init              # start recording, and import the prompts you gave before
 ```
+
+To try it without installing, use `npx verctrl init`.
 
 Then keep working with Claude Code, Antigravity, Cursor, GitHub Copilot, Gemini CLI or Codex. verCtrl records every prompt, the model that got it
 and every line it changed, and keeps your own edits apart:
@@ -48,9 +51,10 @@ f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
 ```
 
 ```sh
-npx verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
-npx verctrl show f563517      # the full prompt and every line it changed
-npx verctrl undo f563517      # take one change back, keep the rest
+verctrl find card         # find a change by words you remember
+verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
+verctrl show f563517      # the full prompt and every line it changed
+verctrl undo f563517      # take one change back, keep the rest
 ```
 
 It all stays on your machine, apart from your project's git.
@@ -142,7 +146,7 @@ AI models do not answer the same way twice. A tool that ignores this cries wolf,
 **1. Set up.** This finds your prompts, tools and model, and writes `.verctrl/config.yaml` and `agent.lock`:
 
 ```sh
-npx verctrl init
+verctrl init
 ```
 
 It reads prompts from files or straight from your code (`src/agent.ts#SYSTEM_PROMPT`, `bot.py#TOOLS`). It
@@ -151,8 +155,8 @@ never runs your code to do that.
 **2. Bring your conversations.**
 
 ```sh
-npx verctrl traces import exports/
-npx verctrl world build
+verctrl traces import exports/
+verctrl world build
 ```
 
 | Format | |
@@ -167,24 +171,24 @@ Not live yet? Add your rules first (step 3), then let verCtrl write customers th
 clearly that they are made up:
 
 ```sh
-npx verctrl world build --made-up 100 --about "Answers order and refund questions for an online shop"
+verctrl world build --made-up 100 --about "Answers order and refund questions for an online shop"
 ```
 
 **3. Write your rules.**
 
 ```sh
-npx verctrl rules add "Never promise a delivery date"
-npx verctrl rules add --library support
-npx verctrl rules test promise_delivery_date      # see how it scores on your real conversations
+verctrl rules add "Never promise a delivery date"
+verctrl rules add --library support
+verctrl rules test promise_delivery_date      # see how it scores on your real conversations
 ```
 
 **4. Pin, change, rehearse.**
 
 ```sh
-npx verctrl commit -m "baseline"
+verctrl commit -m "baseline"
 # edit the prompt, swap the model, change a tool...
-npx verctrl eval --dry-run                        # conversations, model calls and estimated cost
-npx verctrl eval
+verctrl eval --dry-run                        # conversations, model calls and estimated cost
+verctrl eval
 ```
 
 Model calls are cached, so running the same thing again costs nothing. `--budget 5` stops a run at $5.
@@ -194,9 +198,9 @@ Model calls are cached, so running the same thing again costs nothing. `--budget
 The model is read from your code, so changing one word in one file shows up as a change:
 
 ```sh
-npx verctrl versions --models          # every model your app has used: when, who changed it, how it did
-npx verctrl compare <model> <model>    # your app on other models: same, better, worse and price
-npx verctrl rollback                   # back to the version before
+verctrl versions --models          # every model your app has used: when, who changed it, how it did
+verctrl compare <model> <model>    # your app on other models: same, better, worse and price
+verctrl rollback                   # back to the version before
 ```
 
 [Track and switch AI models →](https://verctrl.com/docs/models)
@@ -231,7 +235,7 @@ Need a starting point? There are ready-made libraries for `support`, `commerce`,
 
 ## Block bad changes in CI
 
-With GitHub Actions, no account needed. `npx verctrl ci github` (or `gitlab`) writes this file for you and adds
+With GitHub Actions, no account needed. `verctrl ci github` (or `gitlab`) writes this file for you and adds
 your masked situations to the project, because the check needs them:
 
 ```yaml

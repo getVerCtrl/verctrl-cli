@@ -5,6 +5,7 @@ import { AgentLock, hashValue, shortHash, structuralDiff } from '@verctrl/core';
 import type { Report } from '@verctrl/report';
 import { parse } from 'yaml';
 import type { Ctx } from '../context.js';
+import { CLI } from '../name.js';
 import { git, type Repo, UsageError } from '../repo.js';
 import { readManifest, snapshotIndex } from '../snapshot.js';
 import { buildWorking, describeDiff } from './snapshot.js';
@@ -119,7 +120,7 @@ export async function logCommand(
 ): Promise<void> {
   const raw = await versions(repo);
   if (!raw.length)
-    throw new UsageError('no versions yet. Save the first one: verctrl commit -m "first version"');
+    throw new UsageError(`no versions yet. Save the first one: ${CLI} commit -m "first version"`);
   const runs = await rehearsals(repo);
   const all: Version[] = [];
   let before: AgentLock | null = null;
@@ -172,9 +173,9 @@ export async function logCommand(
   if (shown.length < all.length)
     ctx.log(
       ctx.c.dim(
-        `${shown.length} of ${all.length} versions${opts.models ? ' (those that changed a model)' : ''}. More: verctrl versions -n ${all.length}`,
+        `${shown.length} of ${all.length} versions${opts.models ? ' (those that changed a model)' : ''}. More: ${CLI} versions -n ${all.length}`,
       ),
     );
-  ctx.log(ctx.c.dim('go back to one: verctrl checkout <version>   compare two: verctrl diff <a> <b>'));
+  ctx.log(ctx.c.dim(`go back to one: ${CLI} checkout <version>   compare two: ${CLI} diff <a> <b>`));
   ctx.result({ versions: shown, total: all.length });
 }

@@ -25,7 +25,10 @@ function gateWord(r: Report, c: ReturnType<typeof colours>): string {
   return `${c.better('pass')}${r.counts.worse ? c.worse(`, ${r.counts.worse} worse not blocking`) : ''}`;
 }
 
-export function renderTerminal(r: Report, opts: { color?: boolean; worseLimit?: number } = {}): string {
+export function renderTerminal(
+  r: Report,
+  opts: { color?: boolean; worseLimit?: number; cli?: string } = {},
+): string {
   const c = colours(opts.color ?? false);
   const L: string[] = [];
   const pad = (s: string, n: number) => s.padEnd(n);
@@ -103,7 +106,11 @@ export function renderTerminal(r: Report, opts: { color?: boolean; worseLimit?: 
       L.push(`    ${c.dim(e.what_happened.slice(0, 220))}`);
     }
     if (worse.length > (opts.worseLimit ?? 5))
-      L.push(c.dim(`  … ${worse.length - (opts.worseLimit ?? 5)} more: verctrl show ${r.run_id} --worse`));
+      L.push(
+        c.dim(
+          `  … ${worse.length - (opts.worseLimit ?? 5)} more: ${opts.cli ?? 'verctrl'} show ${r.run_id} --worse`,
+        ),
+      );
   }
 
   L.push('');

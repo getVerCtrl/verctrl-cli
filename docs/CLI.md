@@ -1,6 +1,12 @@
 # verctrl CLI
 
-`npx verctrl <command>`. Every command takes `--json` (machine output on stdout), `--no-color` and
+Install it once, then use `verctrl` in any project:
+
+```sh
+npm install -g verctrl            # update later with: npm install -g verctrl@latest
+```
+
+To try it without installing, put `npx` in front of a command: `npx verctrl init`. It needs Node.js 22 or newer. Every command takes `--json` (machine output on stdout), `--no-color` and
 `-C <dir>`. Colour: blue for better, orange for worse.
 
 **Exit codes:** `0` pass, `1` blocked or regression, `2` usage error, `3` infrastructure error (budget
@@ -17,13 +23,28 @@ tool and model that got it, and every line it changed. Your own edits are record
 | Command | What it does |
 |---|---|
 | `init [--no-connect] [--no-history]` | Keeps the files as they are now, imports the prompts your AI tools saved before (marked below), adds the commits of your git history, and connects the tools on this machine. If your app has AI inside, it also sets up the tracking described under Commands. Safe to run again. |
-| `log [file] [-n N] [--all] [--tool <name>] [--model <name>]` | Every change, newest first: when, which AI and model or you, the prompt, and the files. `--all` adds prompts that changed no files. |
+| `find <words> [--file <path>] [--tool <name>] [--model <name>] [--since <when>] [--until <when>] [-n N]` | Finds a change by any words you remember: in the prompt, the AI's answer, a commit title, a file name or a changed line. A change must have all the words. Put words that belong together in quotes: `verctrl find '"home page"'`. |
+| `log [file] [-n N] [--all] [--tool <name>] [--model <name>] [--since <when>] [--until <when>]` | Every change, newest first: when, which AI and model or you, the prompt, and the files. Under a very short prompt, such as "yes", it shows how the AI answered. `--all` adds prompts that changed no files. `--since` and `--until` take a day (`2026-12-27`), `today`, `yesterday`, or how long ago (`5h`, `3d`, `2w`). |
 | `show <id>` | One change: the full prompt, what the AI said when it was done, and every line. |
 | `why <file>:<line>` | The prompt, AI and model behind a line (`:12`), some lines (`:12-20`), or a whole file. |
 | `undo <id>` | Takes one change back and keeps everything after it. Refuses, and changes nothing, when later changes touched the same lines. |
 | `restore <id> [file]` | Puts the project, or one file, back as it was right after a change. Your work so far is recorded first, so this can be undone too. |
 | `status` | Which tools are recorded, and the last change. |
 | `off` | Stops recording the AI tools here. What was recorded stays. |
+
+**Which one do I need?**
+
+```text
+I remember some words                 verctrl find home page
+I remember about when                 verctrl log --since yesterday
+I know the file                       verctrl log src/App.tsx
+I am looking at a line                verctrl why src/App.tsx:40
+I have the id and want all of it      verctrl show f563517
+```
+
+`find` lists changes whose prompt or commit title has the words first, then those that have them only in an answer, a
+file name or a line. It looks for the words as written, not for their meaning. Lines are searched in recorded changes
+and in git commits; for an imported prompt without a commit, only its prompt, answer and file names are.
 
 The tools it connects, and the file in your project it adds itself to:
 

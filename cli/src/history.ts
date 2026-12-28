@@ -140,23 +140,26 @@ export class History {
     return existsSync(join(this.store, 'HEAD'));
   }
 
+  private env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    return {
+      ...cleanEnv(),
+      GIT_DIR: this.store,
+      GIT_WORK_TREE: this.root,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_AUTHOR_NAME: 'verCtrl',
+      GIT_AUTHOR_EMAIL: 'history@localhost',
+      GIT_COMMITTER_NAME: 'verCtrl',
+      GIT_COMMITTER_EMAIL: 'history@localhost',
+      ...extra,
+    };
+  }
   private run(args: string[], input?: string | Buffer, extra: Record<string, string> = {}): Buffer {
     const r = spawnSync('git', args, {
       cwd: this.root,
       ...(input !== undefined ? { input } : {}),
       maxBuffer: 1024 * 1024 * 1024,
-      env: {
-        ...cleanEnv(),
-        GIT_DIR: this.store,
-        GIT_WORK_TREE: this.root,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: devNull,
-        GIT_AUTHOR_NAME: 'verCtrl',
-        GIT_AUTHOR_EMAIL: 'history@localhost',
-        GIT_COMMITTER_NAME: 'verCtrl',
-        GIT_COMMITTER_EMAIL: 'history@localhost',
-        ...extra,
-      },
+      env: this.env(extra),
     });
     if (r.error) throw new HistoryError(`git could not be started: ${r.error.message}`);
     if (r.status !== 0) throw new HistoryError(r.stderr.toString().trim() || `git ${args[0]} failed`);
@@ -467,6 +470,11 @@ export class History {
   }
   saveImported(list: Change[]) {
     writeFileSync(join(this.dir, 'imported.jsonl'), list.map((c) => `${JSON.stringify(c)}\n`).join(''));
+  }
+
+  /** Lets a search read the lines of every change after the first snapshot. */
+  linesWith<T>(read: (cwd: string, where: string[], env: NodeJS.ProcessEnv) => T): T {
+    return read(this.root, ['--min-parents=1', 'refs/heads/main'], this.env());
   }
 
   /** The change with this id, or the start of it. */

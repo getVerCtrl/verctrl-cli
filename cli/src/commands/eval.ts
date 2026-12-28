@@ -45,6 +45,7 @@ import { type Ctx, makeCtx } from '../context.js';
 import { readDotenv } from '../dotenv.js';
 import { copyInstalled, redirectedEnv } from '../installed.js';
 import { parseModelArg } from '../models.js';
+import { CLI } from '../name.js';
 import {
   git,
   loadConfig,
@@ -171,7 +172,7 @@ async function defaultBaseline(
     if (m) return { ref: hashValue(committed), source: blobSource(repo, m), lock: m.lock };
   }
   throw new UsageError(
-    'no baseline: commit a snapshot first (verctrl commit -m "baseline"), or pass --baseline <ref|hash>',
+    `no baseline: commit a snapshot first (${CLI} commit -m "baseline"), or pass --baseline <ref|hash>`,
   );
 }
 
@@ -186,16 +187,16 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   const rules = await loadRules(repo);
   if (!rules.rules.length)
     throw new UsageError(
-      'no rules to check against. Add one: verctrl rules add "Never promise a delivery date"',
+      `no rules to check against. Add one: ${CLI} rules add "Never promise a delivery date"`,
     );
   const world = await readWorldLock(repo);
   const allScenarios = await loadScenarios(repo);
   if (world && !allScenarios.length)
     throw new UsageError(
       `world.lock lists ${world.scenarios.count} situations, but they are not in this copy of the project: they stay on the machine that built them. ` +
-        'To share them with CI and your team (personal details are masked), run there: verctrl ci github (or gitlab), then commit and push',
+        `To share them with CI and your team (personal details are masked), run there: ${CLI} ci github (or gitlab), then commit and push`,
     );
-  if (!world) throw new UsageError('no world yet: verctrl traces import <file|dir> && verctrl world build');
+  if (!world) throw new UsageError(`no world yet: ${CLI} traces import <file|dir> && ${CLI} world build`);
 
   const committed = await currentLock(repo);
   const now = opts.model
@@ -228,7 +229,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   if (wanted && http && !candidate.modelEnv)
     throw new UsageError(
       'verCtrl cannot switch the model inside your server: it is written in the code. Read it from an environment variable with your current model as the default ' +
-        '(process.env.AGENT_MODEL ?? \'…\', or os.getenv("AGENT_MODEL", "…")), run verctrl init --force, and try again',
+        `(process.env.AGENT_MODEL ?? '…', or os.getenv("AGENT_MODEL", "…")), run ${CLI} init --force, and try again`,
     );
   if (wanted && modelId(baseline) === modelId(candidate))
     throw new UsageError(
@@ -264,7 +265,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
   const limitations: string[] = [];
   if (base.lock && !isPinned(baseline) !== !isPinned(candidate))
     limitations.push(
-      `the ${isPinned(baseline) ? 'new' : 'old'} version does not say which model it uses: set its environment variable and run verctrl commit`,
+      `the ${isPinned(baseline) ? 'new' : 'old'} version does not say which model it uses: set its environment variable and run ${CLI} commit`,
     );
   if (base.lock && isPinned(candidate) && base.lock.model.name.startsWith('$'))
     limitations.push(
@@ -649,7 +650,7 @@ export async function evalCommand(repo: Repo, ctx: Ctx, opts: EvalOptions): Prom
     );
     await writeJsonl(join(dir, 'calls.jsonl'), llm.records);
 
-    ctx.log(renderTerminal(report, { color: ctx.color }));
+    ctx.log(renderTerminal(report, { cli: CLI, color: ctx.color }));
     ctx.log(ctx.c.dim(`report: ${join('.verctrl', 'runs', runId, 'report.html')}`));
     ctx.result(report);
     // A run where too much could not be tested must never pass the gate.
@@ -790,7 +791,7 @@ export async function compareCommand(
       );
     }
     ctx.log('');
-    ctx.log(ctx.c.dim('price: US dollars per million tokens. See what broke: verctrl show <run> --worse'));
+    ctx.log(ctx.c.dim(`price: US dollars per million tokens. See what broke: ${CLI} show <run> --worse`));
     for (const r of rows) if (r.run) ctx.log(ctx.c.dim(`  ${r.model}: ${r.run}`));
   }
   for (const r of rows) if (r.error) ctx.log(ctx.c.worse(`${r.model}: ${r.error}`));
@@ -892,10 +893,10 @@ export async function showCommand(
   const runsDir = repo.path('.verctrl', 'runs');
   const runs = existsSync(runsDir) ? (await readdir(runsDir)).sort() : [];
   const id = !ref || ref === 'last' ? runs.at(-1) : runs.find((r) => r === ref || r.endsWith(ref));
-  if (!id) throw new UsageError(ref ? `no run ${ref}` : 'no runs yet. Run verctrl eval');
+  if (!id) throw new UsageError(ref ? `no run ${ref}` : `no runs yet. Run ${CLI} eval`);
   const report = JSON.parse(await readFile(join(runsDir, id, 'report.json'), 'utf8')) as Report;
   if (!opts.worse) {
-    ctx.log(renderTerminal(report, { color: ctx.color }));
+    ctx.log(renderTerminal(report, { cli: CLI, color: ctx.color }));
     ctx.result(report);
     return;
   }
@@ -907,7 +908,7 @@ export async function showCommand(
       `${ctx.c.worse('✕')} ${ctx.c.bold(e.scenario_id)}  broke ${e.rules_broken.join(', ')}${e.low_confidence ? ctx.c.dim(' (low confidence)') : ''}`,
     );
     ctx.log(`  ${e.what_happened}`);
-    ctx.log(ctx.c.dim(`  keep it as a permanent test: verctrl incident add ${e.scenario_id}`));
+    ctx.log(ctx.c.dim(`  keep it as a permanent test: ${CLI} incident add ${e.scenario_id}`));
     for (const [label, turns] of [
       ['before', e.before],
       ['after', e.after],

@@ -6,6 +6,7 @@ import { Command, CommanderError, InvalidArgumentError, Option } from 'commander
 import { ciCommand } from './commands/ci.js';
 import { compareCommand, evalCommand, showCommand } from './commands/eval.js';
 import {
+  findChanges,
   historyLog,
   historyStatus,
   type LogOptions,
@@ -32,6 +33,7 @@ import { incidentAdd, tracesImport, worldBuild, worldStatus } from './commands/w
 import { type Ctx, makeCtx } from './context.js';
 import { applyDotenv } from './dotenv.js';
 import { History } from './history.js';
+import { CLI } from './name.js';
 import { findRepo, initRepo, loadConfig, UsageError } from './repo.js';
 import { VERSION } from './version.js';
 
@@ -129,9 +131,26 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .option('--all', 'also the prompts that changed no files')
     .option('--tool <name>', 'only the changes of one AI tool, for example claude')
     .option('--model <name>', 'only the changes of one model')
+    .option('--since <when>', 'from a day (2026-12-27), today, yesterday, or how long ago: 5h, 3d, 2w')
+    .option('--until <when>', 'up to a day or moment')
     .action(
       wrap(async (ctx, file, o) =>
         historyLog(await repo(), ctx, cwd(), file as string | undefined, o as LogOptions),
+      ),
+    );
+  program
+    .command('find <words...>')
+    .alias('search')
+    .description('find a change by any words: in prompts, answers, commits, file names and changed lines')
+    .option('-n <count>', 'how many to show', count(), 20)
+    .option('--file <path>', 'only changes to one file')
+    .option('--tool <name>', 'only the changes of one AI tool, for example claude')
+    .option('--model <name>', 'only the changes of one model')
+    .option('--since <when>', 'from a day (2026-12-27), today, yesterday, or how long ago: 5h, 3d, 2w')
+    .option('--until <when>', 'up to a day or moment')
+    .action(
+      wrap(async (ctx, words, o) =>
+        findChanges(await repo(), ctx, words as string[], o as LogOptions & { file?: string }, cwd()),
       ),
     );
   program
@@ -324,7 +343,7 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .option('--concurrency <n>', 'parallel scenarios', count())
     .option('--dry-run', 'print episodes, estimated model calls and cost, then exit')
     .option('--ci', 'non-interactive: no progress, no colour')
-    .option('--push', 'upload the run to verCtrl cloud (needs verctrl login or VERCTRL_TOKEN)')
+    .option('--push', `upload the run to verCtrl cloud (needs ${CLI} login or VERCTRL_TOKEN)`)
     .option('--forecast', 'fetch the break forecast first (needs login): risky scenarios run first')
     .action(
       wrap(async (ctx, o) => {
@@ -363,7 +382,7 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
       wrap(async (ctx, host) => {
         if (host !== 'github' && host !== 'gitlab')
           throw new UsageError(
-            'verctrl ci github, or verctrl ci gitlab. Another CI: https://verctrl.com/docs/ci',
+            `${CLI} ci github, or ${CLI} ci gitlab. Another CI: https://verctrl.com/docs/ci`,
           );
         await ciCommand(await repo(), ctx, host);
       }),
@@ -386,7 +405,7 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
   const incident = program.command('incident').description('turn episodes into permanent scenarios');
   incident
     .command('add <id>')
-    .description('keep a failure as a permanent test: the id shown by verctrl show --worse')
+    .description(`keep a failure as a permanent test: the id shown by ${CLI} show --worse`)
     .option('--share', "also add it to the team's shared suite (cloud, Team)")
     .option('--project <name>', 'project (default: the agent name)')
     .action(

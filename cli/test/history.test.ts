@@ -13,7 +13,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { moment, wordsOf } from '../src/find.js';
 import { maskSecrets } from '../src/history.js';
+import { nameFor } from '../src/name.js';
 import { gitInit, cli as run, sh } from './helpers.js';
 
 // The history of a project: who changed what, from which prompt (docs/DECISIONS.md D121).
@@ -600,5 +602,119 @@ describe('setting up', () => {
     const plain = 'Add a token counter, a password field and a secret santa page at https://x.dev/a?b=1';
     expect(maskSecrets(plain)).toBe(plain);
     expect(maskSecrets(`postgres://me:pa55@db/x ${FAKE.aws}`)).toBe('postgres://me:[secret]@db/x [secret]');
+  });
+});
+
+interface Found {
+  total: number;
+  lines_searched: boolean;
+  changes: (C & { hits: { where: string; text: string; file?: string; sign?: string }[] })[];
+}
+describe('finding a change', () => {
+  const find = (dir: string, ...a: string[]) =>
+    ok(cli(dir, ['--json', 'find', ...a])).json as unknown as Found;
+
+  it('finds it by words in the prompt, the answer, a file name or a changed line', () => {
+    const dir = project();
+    ask(dir, 'Make the home page more personal');
+    put(dir, 'src/home.ts', 'const greeting = "Good (morning)";\n+++ odd line\n');
+    done(dir, 's1', { last_assistant_message: '**All set.** The page now greets people by name.' });
+    ask(dir, 'yes');
+    put(dir, 'src/a.ts', 'one\ntwo\n');
+    done(dir, 's1', { last_assistant_message: '## Done\n\nRemoved the third row and nothing else.' });
+    put(dir, 'src/a.ts', 'one\ntwo\nby hand\n');
+
+    const where = (...a: string[]) =>
+      find(dir, ...a).changes.map((c) => [
+        c.prompt ?? c.kind,
+        [...new Set(c.hits.map((h) => h.where))].join(),
+      ]);
+    expect(where('HOME', 'personal')).toEqual([['Make the home page more personal', 'prompt,file']]);
+    expect(where('greets people')).toEqual([['Make the home page more personal', 'answer']]);
+    expect(where('third row')).toEqual([['yes', 'answer']]);
+    expect(where('good (morn')).toEqual([['Make the home page more personal', 'line']]);
+    expect(where('by hand')).toEqual([['you', 'line']]);
+    // A removed line counts, and says so; so does one that looks like a file header.
+    expect(find(dir, 'three').changes[0]?.hits).toContainEqual({
+      where: 'line',
+      text: 'three',
+      file: 'src/a.ts',
+      sign: '-',
+    });
+    expect(find(dir, '+++ odd').changes[0]?.hits[0]).toMatchObject({
+      file: 'src/home.ts',
+      text: '+++ odd line',
+    });
+    // The change that was asked for in these words comes before a newer one that only holds them.
+    expect(where('row')).toEqual([['yes', 'answer']]);
+    put(dir, 'later.ts', 'personal\n');
+    expect(where('personal')).toEqual([
+      ['Make the home page more personal', 'prompt'],
+      ['you', 'line'],
+    ]);
+    // Every word must be there.
+    expect(find(dir, 'personal', 'row').total).toBe(0);
+    // The commit that brought the line, not the snapshot the history began with.
+    expect(where('two')).toEqual([['imported', 'line']]);
+    expect(find(dir, 'yes', '--file', 'src/home.ts').total).toBe(0);
+    expect(find(dir, 'yes', '--since', '1h', '--tool', 'claude').total).toBe(1);
+    expect(find(dir, 'yes', '--until', '2020-01-01').total).toBe(0);
+    expect(cli(dir, ['find', 'yes', '--since', 'someday']).code).toBe(2);
+    expect(ok(cli(dir, ['find', 'nowhere-at-all'])).stdout).toContain('nothing found');
+    // "yes" says nothing in the list, so the list shows what was answered.
+    expect(ok(cli(dir, ['log'])).stdout).toMatch(/"yes"\n {2}answer: Removed the third row/);
+    expect(ok(cli(dir, ['log', 'personal'])).stdout).toContain('verctrl find personal');
+  });
+
+  it('finds the lines of commits from before the history', () => {
+    const dir = temp();
+    put(dir, 'a.ts', 'one\n');
+    gitInit(dir);
+    put(dir, 'a.ts', 'one\ngreen lamp\n');
+    sh(dir, 'commit', '-qam', 'More light');
+    ok(cli(dir, ['init']));
+    const r = find(dir, 'green', 'lamp');
+    expect(r.lines_searched).toBe(true);
+    expect(r.changes).toMatchObject([{ hits: [{ where: 'line', text: 'green lamp', file: 'a.ts' }] }]);
+  });
+
+  it('reads words and dates as people write them', () => {
+    expect(wordsOf(['home page'])).toEqual(['home', 'page']);
+    expect(wordsOf(['"home page"', 'Blue'])).toEqual(['home page', 'blue']);
+    expect(wordsOf(['home page', 'blue'])).toEqual(['home page', 'blue']);
+    const now = new Date(2026, 11, 28, 15, 0);
+    expect(moment('yesterday', false, now)).toBe(new Date(2026, 11, 27).getTime());
+    expect(moment('yesterday', true, now)).toBe(new Date(2026, 11, 28).getTime() - 1);
+    expect(moment('2026-12-27', false, now)).toBe(new Date(2026, 11, 27).getTime());
+    expect(moment('2h', false, now)).toBe(new Date(2026, 11, 28, 13, 0).getTime());
+    for (const bad of ['2026-13-40', '2026-02-31', '12', 'soon', '']) expect(moment(bad), bad).toBeNull();
+  });
+});
+
+describe('a project where 0.1.7 set up an AI that is not there', () => {
+  it('does not ask for the name of its model', () => {
+    const dir = temp();
+    put(dir, 'a.ts', 'one\n');
+    put(
+      dir,
+      '.verctrl/config.yaml',
+      'version: 1\nagent: x\nruntime: { kind: anthropic-tools }\ncomponents:\n  model: { provider: anthropic, name_env: AGENT_MODEL, params: {} }\n',
+    );
+    const r = ok(cli(dir, ['init']));
+    expect(r.stdout + r.stderr).not.toContain('model name is not set');
+    expect(r.stdout).toContain('You can delete both');
+  });
+});
+
+describe('the next command it suggests', () => {
+  it('is one that works for how it was started', () => {
+    expect(nameFor('/opt/homebrew/bin/verctrl')).toBe('verctrl');
+    expect(nameFor('/usr/lib/node_modules/verctrl/dist/cli.js')).toBe('verctrl');
+    expect(nameFor('C:\\Users\\a\\AppData\\Roaming\\npm\\node_modules\\verctrl\\dist\\cli.js')).toBe(
+      'verctrl',
+    );
+    expect(nameFor('/Users/a/.npm/_npx/0f/node_modules/.bin/verctrl')).toBe('npx verctrl');
+    expect(nameFor('C:\\npm-cache\\_npx\\0f\\node_modules\\verctrl\\dist\\cli.js')).toBe('npx verctrl');
+    expect(nameFor('/work/app/node_modules/.bin/verctrl')).toBe('npx verctrl');
   });
 });

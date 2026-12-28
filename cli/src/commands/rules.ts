@@ -2,13 +2,14 @@ import { Rule, type RuleClass, RuleClassSchema } from '@verctrl/core';
 import type { LlmClient, LlmRequest } from '@verctrl/llm';
 import { compileRule, recordedTranscript, ruleId, STARTER_RULES, verify } from '@verctrl/rules';
 import type { Ctx } from '../context.js';
+import { CLI } from '../name.js';
 import { loadRules, type Repo, saveRules, UsageError } from '../repo.js';
 import { buildWorking } from './snapshot.js';
 import { loadScenarios } from './world.js';
 
 export async function rulesList(repo: Repo, ctx: Ctx): Promise<void> {
   const { rules } = await loadRules(repo);
-  if (!rules.length) ctx.log('no rules yet. Add one: verctrl rules add "Never promise a delivery date"');
+  if (!rules.length) ctx.log(`no rules yet. Add one: ${CLI} rules add "Never promise a delivery date"`);
   for (const r of rules) {
     const flags = [
       r.kind,
@@ -43,7 +44,7 @@ export async function rulesAdd(
     : texts;
   if (!items.length)
     throw new UsageError(
-      'give the rule text, e.g. verctrl rules add "Never promise a delivery date", or --library <support|commerce|booking|internal|all>',
+      `give the rule text, e.g. ${CLI} rules add "Never promise a delivery date", or --library <support|commerce|booking|internal|all>`,
     );
   if (opts.id && items.length > 1) throw new UsageError('--id names one rule: add them one at a time');
   const taken = new Set(file.rules.map((r) => r.id));
@@ -90,13 +91,13 @@ export async function rulesAdd(
       if (!opts.confirm && examples.pass.length)
         ctx.log(
           ctx.c.dim(
-            '  review these examples, then confirm with: verctrl rules add --confirm "<same text>" after removing the rule, or edit rules.yaml',
+            `  review these examples, then confirm with: ${CLI} rules add --confirm "<same text>" after removing the rule, or edit rules.yaml`,
           ),
         );
     }
   }
   await saveRules(repo, file);
-  ctx.log(ctx.c.dim('rules change the snapshot: run verctrl commit to pin them'));
+  ctx.log(ctx.c.dim(`rules change the snapshot: run ${CLI} commit to pin them`));
   ctx.result({ added });
 }
 
@@ -109,9 +110,9 @@ export async function rulesTest(
 ): Promise<void> {
   const { rules } = await loadRules(repo);
   const rule = rules.find((r) => r.id === id);
-  if (!rule) throw new UsageError(`no rule ${id}. See verctrl rules list`);
+  if (!rule) throw new UsageError(`no rule ${id}. See ${CLI} rules list`);
   const scenarios = (await loadScenarios(repo)).slice(0, opts.n);
-  if (!scenarios.length) throw new UsageError('no scenarios yet: import traces and run verctrl world build');
+  if (!scenarios.length) throw new UsageError(`no scenarios yet: import traces and run ${CLI} world build`);
   const { built } = await buildWorking(repo);
   const results = [];
   for (const s of scenarios) {

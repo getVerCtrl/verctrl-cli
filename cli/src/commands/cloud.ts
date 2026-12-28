@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ExitCode, type Provider, Rule } from '@verctrl/core';
 import type { Ctx } from '../context.js';
+import { CLI } from '../name.js';
 import { loadConfig, loadRules, type Repo, readJsonl, saveRules, UsageError, writeJsonl } from '../repo.js';
 import {
   type BuildOptions,
@@ -89,7 +90,7 @@ async function api<T>(
   const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (res.status === 401)
     throw new UsageError(
-      'not logged in, or the token expired: run `verctrl login` (in CI set VERCTRL_TOKEN to a project API key)',
+      `not logged in, or the token expired: run \`${CLI} login\` (in CI set VERCTRL_TOKEN to a project API key)`,
     );
   if (!res.ok) throw new Error(String(data.error_description ?? data.error ?? `HTTP ${res.status}`));
   return data as T;
@@ -152,7 +153,7 @@ export async function loginCommand(ctx: Ctx): Promise<void> {
     else if (body.error === 'access_denied') throw new UsageError('the login was denied in the browser');
     else if (body.error === 'expired_token') break;
   }
-  throw new UsageError('the code expired before it was confirmed: run verctrl login again');
+  throw new UsageError(`the code expired before it was confirmed: run ${CLI} login again`);
 }
 
 export async function logoutCommand(ctx: Ctx): Promise<void> {
@@ -221,7 +222,7 @@ async function latestRun(repo: Repo, ref?: string): Promise<string> {
   const dir = repo.path('.verctrl', 'runs');
   const runs = existsSync(dir) ? (await readdir(dir)).sort() : [];
   const id = ref ? runs.find((r) => r === ref || r.endsWith(ref)) : runs.at(-1);
-  if (!id) throw new UsageError(ref ? `no run ${ref}` : 'no runs to push: run verctrl eval first');
+  if (!id) throw new UsageError(ref ? `no run ${ref}` : `no runs to push: run ${CLI} eval first`);
   return join(dir, id);
 }
 
@@ -233,7 +234,7 @@ export async function pushCommand(
   o: { ci?: boolean; world?: boolean; share?: boolean; project?: string },
 ): Promise<void> {
   const creds = await loadCreds();
-  if (!creds) throw new UsageError('not logged in: run `verctrl login`, or set VERCTRL_TOKEN with --ci');
+  if (!creds) throw new UsageError(`not logged in: run \`${CLI} login\`, or set VERCTRL_TOKEN with --ci`);
   const dir = await latestRun(repo, run);
   const report = JSON.parse(await readFile(join(dir, 'report.json'), 'utf8')) as {
     run_id: string;
@@ -364,7 +365,7 @@ export async function suitePullCommand(repo: Repo, ctx: Ctx, o: { project?: stri
   for (const i of incidents) existing.set(i.trace.id, i.trace);
   await writeJsonl(paths(repo).incidents, [...existing.values()]);
   ctx.log(
-    `${incidents.length} shared incident${incidents.length === 1 ? '' : 's'} pulled. Run verctrl world build to include them.`,
+    `${incidents.length} shared incident${incidents.length === 1 ? '' : 's'} pulled. Run ${CLI} world build to include them.`,
   );
   ctx.result({ pulled: incidents.length });
 }

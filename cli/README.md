@@ -15,11 +15,14 @@ Open source, and it runs on your own machine.
 
 ## Know how your project was built
 
-In any project, with no account and no keys:
+Install it once, then use it in any project, with no account and no keys:
 
 ```sh
-npx verctrl init              # start recording, and import the prompts you gave before
+npm install -g verctrl
+verctrl init              # start recording, and import the prompts you gave before
 ```
+
+To try it without installing, use `npx verctrl init`.
 
 Then keep working with Claude Code, Antigravity, Cursor, GitHub Copilot, Gemini CLI or Codex. verCtrl records every prompt, the model that got it
 and every line it changed, and keeps your own edits apart:
@@ -34,9 +37,10 @@ f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
 ```
 
 ```sh
-npx verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
-npx verctrl show f563517      # the full prompt and every line it changed
-npx verctrl undo f563517      # take one change back, keep the rest
+verctrl find card         # find a change by words you remember
+verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
+verctrl show f563517      # the full prompt and every line it changed
+verctrl undo f563517      # take one change back, keep the rest
 ```
 
 It all stays on your machine, apart from your project's git.
@@ -64,25 +68,25 @@ npx verctrl show --worse              # every conversation that got worse
 Node 22 or later. In your agent's repository:
 
 ```sh
-npx verctrl init                                     # finds your prompt, tools and model
-npx verctrl traces import exports/                   # OpenTelemetry, Langfuse, LangSmith or a chat log
-npx verctrl rules add "Never promise a delivery date"
-npx verctrl world build
-npx verctrl commit -m "baseline"
+verctrl init                                     # finds your prompt, tools and model
+verctrl traces import exports/                   # OpenTelemetry, Langfuse, LangSmith or a chat log
+verctrl rules add "Never promise a delivery date"
+verctrl world build
+verctrl commit -m "baseline"
 # change the prompt, the model, a tool...
-npx verctrl eval                                     # exit code 1 when the change breaks a rule
-npx verctrl show --worse                             # every conversation that got worse
+verctrl eval                                     # exit code 1 when the change breaks a rule
+verctrl show --worse                             # every conversation that got worse
 ```
 
 No recorded conversations yet? Rehearse with made-up customers:
 
 ```sh
-npx verctrl world build --made-up 100 --about "Answers order and refund questions for an online shop"
+verctrl world build --made-up 100 --about "Answers order and refund questions for an online shop"
 ```
 
 Set your model provider's key first, in your shell or the project's `.env`: `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY` or `GEMINI_API_KEY`.
-`npx verctrl eval --dry-run` shows the number of model calls and the estimated cost before you spend
+`verctrl eval --dry-run` shows the number of model calls and the estimated cost before you spend
 anything.
 
 ## Track every model, and try the next one
@@ -90,9 +94,9 @@ anything.
 The model is read from your code, so changing one word in one file shows up as a change:
 
 ```sh
-npx verctrl versions --models          # every model your app has used: when, who changed it, how it did
-npx verctrl compare <model> <model>    # your app on other models: same, better, worse and price
-npx verctrl rollback                   # back to the version before
+verctrl versions --models          # every model your app has used: when, who changed it, how it did
+verctrl compare <model> <model>    # your app on other models: same, better, worse and price
+verctrl rollback                   # back to the version before
 ```
 
 Guide: https://verctrl.com/docs/models
@@ -100,7 +104,7 @@ Guide: https://verctrl.com/docs/models
 ## In CI
 
 ```sh
-npx verctrl ci github    # or gitlab: writes the check and shares your masked situations with it
+verctrl ci github    # or gitlab: writes the check and shares your masked situations with it
 ```
 
 Any other CI: `npx --yes verctrl eval --ci`.

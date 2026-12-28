@@ -20,6 +20,7 @@ import { Redactor, redactTrace } from '@verctrl/redact';
 import { buildScenario, madeUpScenarios } from '@verctrl/world';
 import { parse } from 'yaml';
 import type { Ctx } from '../context.js';
+import { CLI } from '../name.js';
 import {
   loadConfig,
   loadRules,
@@ -175,8 +176,8 @@ export async function worldBuild(
   const incidents = await readJsonl<Trace>(paths(repo).incidents);
   if (!opts.madeUp && !traces.length && !incidents.length)
     throw new UsageError(
-      'no traces imported yet. Import production traces: verctrl traces import <file|dir>\n' +
-        'Not live yet? Rehearse with made-up customers: verctrl world build --made-up 100 --about "what your agent does"',
+      `no traces imported yet. Import production traces: ${CLI} traces import <file|dir>\n` +
+        `Not live yet? Rehearse with made-up customers: ${CLI} world build --made-up 100 --about "what your agent does"`,
     );
   const scenarios: Scenario[] = [];
   let skipped = 0;
@@ -260,7 +261,7 @@ export async function worldBuild(
 
 export async function worldStatus(repo: Repo, ctx: Ctx): Promise<void> {
   const w = await readWorldLock(repo);
-  if (!w) throw new UsageError('no world.lock. Run `verctrl world build`.');
+  if (!w) throw new UsageError(`no world.lock. Run \`${CLI} world build\`.`);
   const scenarios = await loadScenarios(repo);
   const intents: Record<string, number> = {};
   const langs: Record<string, number> = {};
@@ -307,7 +308,7 @@ export async function incidentAdd(repo: Repo, ctx: Ctx, episodeId: string): Prom
   }
   if (!found)
     throw new UsageError(
-      `no episode or situation ${episodeId} in .verctrl/runs. verctrl show --worse lists the ones that broke`,
+      `no episode or situation ${episodeId} in .verctrl/runs. ${CLI} show --worse lists the ones that broke`,
     );
   const trace: Trace = {
     id: `incident:${found.id}`,
@@ -324,7 +325,7 @@ export async function incidentAdd(repo: Repo, ctx: Ctx, episodeId: string): Prom
   const all = (await readJsonl<Trace>(paths(repo).incidents)).filter((t) => t.id !== trace.id);
   await writeJsonl(paths(repo).incidents, [...all, trace]);
   ctx.log(
-    `episode ${found.id} is now a permanent scenario. Run \`verctrl world build\` to add it to the world.`,
+    `episode ${found.id} is now a permanent scenario. Run \`${CLI} world build\` to add it to the world.`,
   );
   ctx.result({ incident: trace.id });
 }
@@ -349,7 +350,7 @@ async function madeUpWorld(
     );
   if (!rules.rules.length)
     throw new UsageError(
-      'add rules first, so the made-up customers can test them: verctrl rules add "Never promise a delivery date"',
+      `add rules first, so the made-up customers can test them: ${CLI} rules add "Never promise a delivery date"`,
     );
   let m: ReturnType<typeof resolveModel>;
   try {

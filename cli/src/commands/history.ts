@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { commits } from '../commits.js';
 import type { Ctx } from '../context.js';
+import { around, type Hit, moment, search, wordsOf } from '../find.js';
 import { type Change, type FileChange, History, HistoryError } from '../history.js';
+import { CLI } from '../name.js';
 import { pastChanges } from '../past.js';
 import { type Repo, UsageError } from '../repo.js';
 import {
@@ -25,7 +27,7 @@ const usage = <T>(fn: () => T): T => {
 };
 const open = (repo: Repo): History => {
   const h = new History(repo.root);
-  if (!h.exists) throw new UsageError('no history here yet. Start it with: verctrl init');
+  if (!h.exists) throw new UsageError(`no history here yet. Start it with: ${CLI} init`);
   copyRecorder(repo.root);
   return h;
 };
@@ -46,6 +48,16 @@ const who = (c: Change) => {
     return `pulled from git: ${[...new Set(c.pulled.map((p) => p.tool ?? p.author))].join(', ')}`;
   return c.kind === 'you' ? 'you' : [c.tool, c.model].filter(Boolean).join(' · ') || c.by || 'git';
 };
+
+/** A prompt like "yes" says nothing by itself: the first line of the answer says what was done. */
+function gist(c: Change): string | null {
+  if (!c.prompt || !c.said || c.prompt.trim().split(/\s+/).length > 4) return null;
+  const line = c.said
+    .split('\n')
+    .map((l) => l.replace(/^[\s#>*-]+|\*\*|`/g, '').trim())
+    .find((l) => /[\p{L}]{2}.*\s/u.test(l));
+  return line ? oneLine(line) : null;
+}
 
 function fileLine(ctx: Ctx, f: FileChange): string {
   const what = f.status === 'A' ? 'new' : f.status === 'D' ? 'deleted' : '';
@@ -92,7 +104,7 @@ export async function startHistory(repo: Repo, ctx: Ctx, opts: { connect?: boole
   for (const s of state.filter((x) => !x.ok))
     ctx.log(
       ctx.c.worse(
-        `  ${s.t.name} is not connected: ${s.t.file} is not plain JSON. Fix it and run verctrl init again`,
+        `  ${s.t.name} is not connected: ${s.t.file} is not plain JSON. Fix it and run ${CLI} init again`,
       ),
     );
   if (shared.length)
@@ -120,6 +132,34 @@ export interface LogOptions {
   all?: boolean;
   tool?: string;
   model?: string;
+  since?: string;
+  until?: string;
+}
+/** Everything known, newest first, within the limits the person gave. */
+function known(h: History, path: string | undefined, opts: LogOptions): Change[] {
+  const has = (v: string | undefined, want?: string) =>
+    !want || !!v?.toLowerCase().includes(want.toLowerCase());
+  const when = (v: string | undefined, end: boolean) => {
+    if (v === undefined) return undefined;
+    const t = moment(v, end);
+    if (t === null)
+      throw new UsageError(
+        `"${v}" is not a date. Use 2026-12-27, today, yesterday, or how long ago: 5h, 3d, 2w`,
+      );
+    return t;
+  };
+  const since = when(opts.since, false) ?? Number.NEGATIVE_INFINITY;
+  const until = when(opts.until, true) ?? Number.POSITIVE_INFINITY;
+  return [
+    ...h.changes(path),
+    ...h
+      .imported()
+      .reverse()
+      .filter((c) => !path || c.files.some((f) => f.path === path)),
+  ].filter((c) => {
+    const t = Date.parse(c.at);
+    return has(c.tool, opts.tool) && has(c.model, opts.model) && t >= since && t <= until;
+  });
 }
 const inside = (repo: Repo, cwd: string, file: string) => {
   const rel = relative(repo.root, resolve(cwd, file)).replaceAll('\\', '/');
@@ -138,15 +178,7 @@ export function historyLog(
   const h = open(repo);
   const { working } = usage(() => h.sync());
   const path = file === undefined ? undefined : inside(repo, cwd, file);
-  const has = (v: string | undefined, want?: string) =>
-    !want || !!v?.toLowerCase().includes(want.toLowerCase());
-  const all = [
-    ...h.changes(path),
-    ...h
-      .imported()
-      .reverse()
-      .filter((c) => !path || c.files.some((f) => f.path === path)),
-  ].filter((c) => has(c.tool, opts.tool) && has(c.model, opts.model));
+  const all = known(h, path, opts);
   const quiet = all.filter((c) => !c.files.length && !c.commits?.length && c.kind !== 'start');
   const list = opts.all ? all : all.filter((c) => !quiet.includes(c));
   const shown = list.slice(0, opts.n ?? 20);
@@ -163,6 +195,8 @@ export function historyLog(
       `${ctx.c.bold(short(c.id))}  ${day(c.at)}  ${who(c)}${c.kind === 'imported' ? ctx.c.dim('  (imported)') : ''}`,
     );
     if (c.prompt) ctx.log(`  "${oneLine(c.prompt)}"${c.continued ? ctx.c.dim(' (continued)') : ''}`);
+    const did = gist(c);
+    if (did) ctx.log(`  ${ctx.c.dim('answer:')} ${did}`);
     if (c.title) ctx.log(`  ${oneLine(c.title)}`);
     for (const p of c.pulled?.slice(0, 10) ?? [])
       ctx.log(`  ${oneLine(p.title)}${ctx.c.dim(`  ${p.tool ?? p.author}  git ${short(p.sha)}`)}`);
@@ -187,25 +221,99 @@ export function historyLog(
       );
     ctx.log('');
   }
-  if (!shown.length) ctx.log(path ? `nothing recorded for ${path}` : 'nothing matches');
+  if (!shown.length)
+    ctx.log(
+      path
+        ? `nothing recorded for the file ${path}. To search for words: ${CLI} find ${file}`
+        : 'nothing matches',
+    );
   if (shown.length < list.length)
-    ctx.log(ctx.c.dim(`${shown.length} of ${list.length}. More: verctrl log -n ${list.length}`));
+    ctx.log(ctx.c.dim(`${shown.length} of ${list.length}. More: ${CLI} log -n ${list.length}`));
   if (!opts.all && quiet.length)
-    ctx.log(ctx.c.dim(`${plural(quiet.length, 'prompt')} that changed no files: verctrl log --all`));
+    ctx.log(ctx.c.dim(`${plural(quiet.length, 'prompt')} that changed no files: ${CLI} log --all`));
   if (shown.length)
     ctx.log(
       ctx.c.dim(
-        'one change: verctrl show <id>   why a line is there: verctrl why <file>:<line>   take one back: verctrl undo <id>',
+        `look for words: ${CLI} find <words>   one change: ${CLI} show <id>\nwhy a line is there: ${CLI} why <file>:<line>   take one back: ${CLI} undo <id>`,
       ),
     );
   ctx.result({ changes: shown, total: list.length, without_files: quiet.length, working });
 }
 
+const LABEL: Record<Hit['where'], string> = {
+  prompt: 'prompt',
+  answer: 'answer',
+  commit: 'commit',
+  note: 'note',
+  file: 'file',
+  line: 'line',
+};
+export function findChanges(
+  repo: Repo,
+  ctx: Ctx,
+  args: string[],
+  opts: LogOptions & { file?: string },
+  cwd: string,
+) {
+  const words = wordsOf(args);
+  if (!words.length) throw new UsageError(`say what to look for, for example: ${CLI} find "home page"`);
+  const h = open(repo);
+  const { working } = usage(() => h.sync());
+  const path = opts.file === undefined ? undefined : inside(repo, cwd, opts.file);
+  const { found, asked, linesSkipped } = search(h, known(h, path, opts), words);
+  const shown = found.slice(0, opts.n ?? 20);
+  const mark = (t: string) => {
+    const re = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+    return t.replace(re, (m) => ctx.c.bold(m));
+  };
+  for (const [i, { change: c, hits: all }] of shown.entries()) {
+    if (asked && i === asked) ctx.log(ctx.c.bold('Only in an answer, a file name or a changed line:\n'));
+    const hits = path ? all.filter((x) => x.where !== 'line' || x.file === path) : all;
+    ctx.log(
+      `${ctx.c.bold(short(c.id))}  ${day(c.at)}  ${who(c)}${c.kind === 'imported' ? ctx.c.dim('  (imported)') : ''}`,
+    );
+    // The prompt is how a person knows the change, also when the words were found elsewhere.
+    if (c.prompt && !hits.some((x) => x.where === 'prompt')) ctx.log(`  "${oneLine(c.prompt)}"`);
+    for (const kind of ['prompt', 'answer', 'commit', 'note', 'file', 'line'] as const) {
+      const some = hits.filter((x) => x.where === kind);
+      for (const x of some.slice(0, kind === 'line' ? 3 : 2))
+        ctx.log(
+          `  ${ctx.c.dim(LABEL[kind].padEnd(6))}  ${x.file ? ctx.c.dim(`${x.file}  `) : ''}${x.sign ? `${x.sign} ` : ''}${mark(around(x.text, words))}`,
+        );
+      const more = some.length - (kind === 'line' ? 3 : 2);
+      if (more > 0) ctx.log(ctx.c.dim(`          and ${plural(more, `more ${LABEL[kind]}`)}`));
+    }
+    ctx.log('');
+  }
+  if (!found.length)
+    ctx.log(
+      `nothing found with ${words.map((w) => `"${w}"`).join(' and ')}. Try fewer words, or see everything: ${CLI} log --all`,
+    );
+  if (linesSkipped)
+    ctx.log(
+      ctx.c.worse(
+        'the changed lines could not all be searched: only prompts, answers, commits and file names were',
+      ),
+    );
+  if (shown.length < found.length)
+    ctx.log(ctx.c.dim(`${shown.length} of ${found.length}. More: add -n ${found.length}`));
+  if (shown.length)
+    ctx.log(ctx.c.dim(`all of one change: ${CLI} show ${short((shown[0] as { change: Change }).change.id)}`));
+  ctx.result({
+    words,
+    total: found.length,
+    asked,
+    changes: shown.map(({ change, hits }) => ({ ...change, hits })),
+    lines_searched: !linesSkipped,
+    working,
+  });
+}
+
 const mustFind = (h: History, id: string): Change => {
   if (!/^[0-9a-f]{4,40}$/i.test(id))
-    throw new UsageError(`"${id}" is not the id of a change. See them with: verctrl log`);
+    throw new UsageError(`"${id}" is not the id of a change. See them with: ${CLI} log`);
   const c = usage(() => h.find(id));
-  if (!c) throw new UsageError(`no change ${id}. See them with: verctrl log`);
+  if (!c) throw new UsageError(`no change ${id}. See them with: ${CLI} log`);
   return c;
 };
 
@@ -257,7 +365,7 @@ export function showChange(repo: Repo, ctx: Ctx, id: string, opts: { diff?: bool
     for (const l of lines.slice(0, 400))
       ctx.log(/^\+(?!\+\+)/.test(l) ? ctx.c.better(l) : /^-(?!--)/.test(l) ? ctx.c.worse(l) : l);
     if (lines.length > 400)
-      ctx.log(ctx.c.dim(`… ${lines.length - 400} more lines. All of it: verctrl --json show ${short(c.id)}`));
+      ctx.log(ctx.c.dim(`… ${lines.length - 400} more lines. All of it: ${CLI} --json show ${short(c.id)}`));
   }
   ctx.result({ ...c, ...(patch ? { patch } : {}) });
 }
@@ -308,12 +416,12 @@ export function why(repo: Repo, ctx: Ctx, cwd: string, target: string): void {
     return;
   }
   if (!existsSync(repo.path(file)))
-    throw new UsageError(`${file} is not there any more. Its history: verctrl log ${file}`);
+    throw new UsageError(`${file} is not there any more. Its history: ${CLI} log ${file}`);
   const { working } = usage(() => h.sync());
   const lines = usage(() => h.blame(file, Number(m[2]), m[3] ? Number(m[3]) : undefined));
-  const known = new Map(h.changes().map((c) => [c.id, c]));
+  const byId = new Map(h.changes().map((c) => [c.id, c]));
   const out = lines.map((l) => {
-    const c = l.id ? known.get(l.id) : undefined;
+    const c = l.id ? byId.get(l.id) : undefined;
     const old = c?.kind === 'start' || c?.pulled ? fromGit(repo, h, file, l.text, l.line) : null;
     return { line: l.line, text: l.text, change: old?.change ?? c ?? null, commit: old?.commit };
   });
@@ -383,7 +491,7 @@ export function undo(repo: Repo, ctx: Ctx, id: string, opts: { force?: boolean }
         .map((x) => short(x.id))
         .join(
           ', ',
-        )}). Nothing was changed. Take those back first, or go back to a moment: verctrl restore <id>`,
+        )}). Nothing was changed. Take those back first, or go back to a moment: ${CLI} restore <id>`,
     );
   }
   ctx.log(
@@ -392,7 +500,7 @@ export function undo(repo: Repo, ctx: Ctx, id: string, opts: { force?: boolean }
       .map((f) => f.path)
       .join(', ')}`,
   );
-  if (made) ctx.log(ctx.c.dim(`changed your mind? verctrl undo ${short(made)}`));
+  if (made) ctx.log(ctx.c.dim(`changed your mind? ${CLI} undo ${short(made)}`));
   ctx.result({ undone: c.id, change: made });
 }
 
@@ -416,7 +524,7 @@ export function restore(
       ? `${ctx.c.bold(`${path ?? 'the project'} is back as it was after ${short(c.id)}`)}  ${day(c.at)}`
       : 'nothing to do: it is already like that',
   );
-  if (made) ctx.log(ctx.c.dim(`changed your mind? verctrl undo ${short(made)}`));
+  if (made) ctx.log(ctx.c.dim(`changed your mind? ${CLI} undo ${short(made)}`));
   ctx.result({ restored: c.id, change: made });
 }
 
@@ -426,7 +534,7 @@ export function historyStatus(repo: Repo, ctx: Ctx) {
   const all = h.changes().filter((c) => c.kind !== 'start');
   const on = TOOLS.filter((t) => isConnected(repo.root, t)).map((t) => t.name);
   ctx.log(
-    `${ctx.c.bold('recording')}  ${on.length ? `${on.join(', ')}, and your own edits` : 'your own edits only: run verctrl init to connect your AI tools'}`,
+    `${ctx.c.bold('recording')}  ${on.length ? `${on.join(', ')}, and your own edits` : `your own edits only: run ${CLI} init to connect your AI tools`}`,
   );
   if (working.length) ctx.log(`  ${working.join(' and ')} is working now`);
   const last = all[0];
@@ -446,6 +554,6 @@ export function stopRecording(repo: Repo, ctx: Ctx): void {
       ? `no longer recording ${off.join(', ')}. What was recorded is kept in .verctrl/history`
       : 'no AI tool was connected here',
   );
-  ctx.log(ctx.c.dim('start again: verctrl init'));
+  ctx.log(ctx.c.dim(`start again: ${CLI} init`));
   ctx.result({ disconnected: off });
 }

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Config, RulesFile } from '@verctrl/core';
 import { parse, stringify } from 'yaml';
+import { CLI } from './name.js';
 
 const run = promisify(execFile);
 
@@ -59,7 +60,7 @@ export async function gitBytes(cwd: string, args: string[]): Promise<Buffer> {
 
 export async function loadConfig(repo: Repo): Promise<Config> {
   const p = repo.path('.verctrl', 'config.yaml');
-  if (!existsSync(p)) throw new UsageError('no .verctrl/config.yaml here. Run `verctrl init` first.');
+  if (!existsSync(p)) throw new UsageError(`no .verctrl/config.yaml here. Run \`${CLI} init\` first.`);
   const raw = parse(await readFile(p, 'utf8')) as unknown;
   const r = Config.safeParse(raw);
   if (!r.success) {

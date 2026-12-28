@@ -24,6 +24,7 @@ interface Row {
 }
 type Hunk = { lines?: string[] };
 type Turn = Change & { until: number };
+const answer = (text: string) => maskSecrets(text.trim()).slice(0, 4000);
 
 const idOf = (...parts: string[]) => createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 40);
 
@@ -121,7 +122,16 @@ async function claude(root: string, before: number): Promise<Turn[]> {
         now.at = r.timestamp as string;
       }
       const model = r.type === 'assistant' && !r.isSidechain ? r.message?.model : undefined;
-      if (model && !model.startsWith('<')) now.model = model;
+      if (model && !model.startsWith('<')) {
+        now.model = model;
+        // The last thing it said is its answer; what came before were notes along the way.
+        const c = r.message?.content;
+        const text = (Array.isArray(c) ? c : [])
+          .filter((b) => b?.type === 'text')
+          .map((b) => String(b.text))
+          .join('\n');
+        if (text.trim()) now.said = answer(text);
+      }
       const res = r.toolUseResult as
         | {
             filePath?: string;
@@ -200,6 +210,7 @@ function gemini(root: string, before: number): Turn[] {
           turn.until = Math.max(turn.until, t);
           turn.at = m.timestamp;
           if (m.model) turn.model = m.model;
+          if (m.type === 'gemini' && text.trim()) turn.said = answer(text);
           for (const c of m.toolCalls ?? []) {
             const p = c.args?.file_path;
             if (!p || c.status !== 'success' || !/^(write_file|replace|edit)$/.test(c.name ?? '')) continue;
@@ -262,6 +273,8 @@ function antigravity(root: string, before: number): Turn[] {
         turn.until = t;
         turn.at = new Date(t).toISOString();
       }
+      if (s.type === 'PLANNER_RESPONSE' && typeof s.content === 'string' && s.content.trim())
+        turn.said = answer(s.content);
       for (const c of s.tool_calls ?? []) {
         if (!/^(write_to_file|write_file|edit_file|(multi_)?replace_file_content)$/.test(c.name)) continue;
         // Arguments are kept as JSON inside JSON.

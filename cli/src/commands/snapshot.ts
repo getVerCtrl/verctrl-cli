@@ -15,6 +15,7 @@ import {
 } from '@verctrl/core';
 import { parse, parseDocument } from 'yaml';
 import type { Ctx } from '../context.js';
+import { CLI } from '../name.js';
 import { git, loadConfig, loadRules, type Repo, UsageError, writeFileEnsured } from '../repo.js';
 import { appCode, modelFiles } from '../scan.js';
 import {
@@ -245,7 +246,7 @@ export async function statusCommand(repo: Repo, ctx: Ctx): Promise<void> {
   const { built } = await buildWorking(repo);
   const committed = await currentLock(repo);
   if (!committed) {
-    ctx.log('no agent.lock yet. Run `verctrl commit -m "first snapshot"`.');
+    ctx.log(`no agent.lock yet. Run \`${CLI} commit -m "first snapshot"\`.`);
     ctx.result({ committed: null, working: built.hash, changes: [] });
     return;
   }
@@ -344,7 +345,7 @@ export function explainLock(lock: AgentLock): string[] {
 export async function explainCommand(repo: Repo, ctx: Ctx, ref: string): Promise<void> {
   if (/^w-\d+$/.test(ref) || ref === 'world') {
     const raw = await readFile(repo.path('world.lock'), 'utf8').catch(() => null);
-    if (!raw) throw new UsageError('no world.lock. Run `verctrl world build`.');
+    if (!raw) throw new UsageError(`no world.lock. Run \`${CLI} world build\`.`);
     const w = WorldLock.parse(parse(raw));
     if (ref !== 'world' && ref !== w.world)
       throw new UsageError(`no world ${ref} here: world.lock holds ${w.world}.`);
@@ -407,7 +408,7 @@ export async function checkoutCommand(
   if (unsaved.length && !opts.force)
     throw new UsageError(
       `these files have changes that are in no snapshot or commit, and would be lost:\n${unsaved.map((p) => `  ${p}`).join('\n')}\n` +
-        'Save them first (verctrl commit), or pass --force to lose them.',
+        `Save them first (${CLI} commit), or pass --force to lose them.`,
     );
   for (const p of restored) await writeFileEnsured(repo.path(p), wanted.get(p) as Buffer);
   for (const p of extra) await rm(repo.path(p));
@@ -437,7 +438,7 @@ export async function rollbackCommand(repo: Repo, ctx: Ctx, opts: { force?: bool
   if (!opts.force && curHash && (await buildWorking(repo)).built.hash !== curHash)
     ctx.log(
       ctx.c.dim(
-        `you have edits since agent@${shortHash(curHash)}. To undo only those: verctrl checkout --force ${curHash.slice(7, 19)}`,
+        `you have edits since agent@${shortHash(curHash)}. To undo only those: ${CLI} checkout --force ${curHash.slice(7, 19)}`,
       ),
     );
   await checkoutCommand(repo, ctx, prev.hash, opts);

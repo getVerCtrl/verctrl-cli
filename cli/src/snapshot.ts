@@ -13,6 +13,7 @@ import {
 import type { ToolDef } from '@verctrl/llm';
 import { parse } from 'yaml';
 import { type FoundModel, modelFromEnv, modelsInSource, providerFor, spelled } from './models.js';
+import { CLI } from './name.js';
 import { git, gitBytes, type Repo, readJsonl, UsageError, writeFileEnsured, writeJsonl } from './repo.js';
 import { appCode, modelFiles } from './scan.js';
 import { type Literal, readSourceValue, splitRef } from './source-values.js';
@@ -265,7 +266,7 @@ async function agentModel(
         (file.hash === hashText(text ?? '') || file.models.join('\n') === distinct(found).join('\n'));
       if (opts.prefer === 'lock' && recorded && !current)
         warnings.push(
-          `agent.lock is older than ${ref.from} in the ${src.label}: its model was taken from the code (${main.name}), not from $${variable}. Commit with verctrl commit, so the one in use is recorded`,
+          `agent.lock is older than ${ref.from} in the ${src.label}: its model was taken from the code (${main.name}), not from $${variable}. Commit with ${CLI} commit, so the one in use is recorded`,
         );
       const m = choose(variable, literal, current, main) as AgentModel;
       return {

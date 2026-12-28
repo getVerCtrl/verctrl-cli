@@ -5,6 +5,7 @@ import type { Provider } from '@verctrl/core';
 import { hostAllowed, keyNameFor } from '@verctrl/llm';
 import { parseDocument } from 'yaml';
 import type { Ctx } from '../context.js';
+import { CLI } from '../name.js';
 import { git, loadConfig, type Repo, UsageError, writeFileEnsured } from '../repo.js';
 import { buildWorking, WRITTEN_BY_CI } from './snapshot.js';
 import { loadScenarios } from './world.js';
@@ -116,7 +117,7 @@ export async function ciCommand(repo: Repo, ctx: Ctx, host: 'github' | 'gitlab')
   );
   ctx.log('');
   ctx.log('next:');
-  if (!n) ctx.log('  verctrl traces import <file|dir> && verctrl world build');
+  if (!n) ctx.log(`  ${CLI} traces import <file|dir> && ${CLI} world build`);
   if (keys.length)
     ctx.log(
       `  add ${keys.join(' and ')} as a secret of the repository (${host === 'github' ? 'Settings, Secrets and variables, Actions' : 'Settings, CI/CD, Variables'})`,
@@ -126,7 +127,7 @@ export async function ciCommand(repo: Repo, ctx: Ctx, host: 'github' | 'gitlab')
       `  add to .gitlab-ci.yml:  include: { local: ${folder ? `${folder}/` : ''}.verctrl/gitlab-ci.yml }`,
     );
   ctx.log(
-    `  ${folder ? `cd ${JSON.stringify(join(top, folder))} && ` : ''}verctrl commit -m "Add the verCtrl check" && git push`,
+    `  ${folder ? `cd ${JSON.stringify(join(top, folder))} && ` : ''}${CLI} commit -m "Add the verCtrl check" && git push`,
   );
   ctx.log(
     host === 'github'
