@@ -39,9 +39,14 @@ verctrl init              # start recording, and import the prompts you gave bef
 To try it without installing, use `npx verctrl init`.
 
 Then keep working with Claude Code, Antigravity, Cursor, GitHub Copilot, Gemini CLI or Codex. verCtrl records every prompt, the model that got it
-and every line it changed, and keeps your own edits apart:
+and every line it changed, and keeps your own edits apart. `verctrl log` shows it all, questions included:
 
 ```
+a91c3de  2026-12-28 12:24  Claude Code · claude-opus-5-6
+  "Is checkout ready to go live?"
+  answer: Almost: the refund test is still missing.
+  changed no files
+
 f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
   "Let people pay by card at checkout"
   3 files +84 -12  src/checkout.ts, src/pay.ts, test/pay.test.ts
@@ -51,6 +56,7 @@ f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
 ```
 
 ```sh
+verctrl log --changed     # only what changed files
 verctrl summary           # which AI wrote the code you have now, prompts, busiest files
 verctrl find card         # find a change by words you remember
 verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
@@ -58,7 +64,8 @@ verctrl show f563517      # the full prompt and every line it changed
 verctrl undo f563517      # take one change back, keep the rest
 ```
 
-It all stays on your machine, apart from your project's git. To take it out of a project again: `verctrl remove`.
+It all stays on your machine, apart from your project's git. To update: `npm install -g verctrl@latest`, then
+`verctrl init` in each project. To take it out of a project again: `verctrl remove`.
 
 ## Why
 
