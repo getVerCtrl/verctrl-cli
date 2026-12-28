@@ -55,7 +55,7 @@ ${folder ? `    - cd ${JSON.stringify(folder)}\n` : ''}    - npx --yes verctrl@l
 `;
 
 const IGNORED = '.verctrl/scenarios/';
-const SHARED = ['.verctrl/scenarios/*', '!.verctrl/scenarios/scenarios.jsonl'];
+export const SHARED = ['.verctrl/scenarios/*', '!.verctrl/scenarios/scenarios.jsonl'];
 
 /** Lets git see scenarios.jsonl, and nothing else in its folder (tokens.jsonl holds what was masked). */
 async function shareScenarios(repo: Repo): Promise<void> {

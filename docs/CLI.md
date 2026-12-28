@@ -31,6 +31,7 @@ tool and model that got it, and every line it changed. Your own edits are record
 | `restore <id> [file]` | Puts the project, or one file, back as it was right after a change. Your work so far is recorded first, so this can be undone too. |
 | `status` | Which tools are recorded, and the last change. |
 | `off` | Stops recording the AI tools here. What was recorded stays. |
+| `remove [--yes]` | Takes verCtrl out of the project: disconnects the AI tools and deletes the history and verCtrl's files. It lists them and asks first; `--yes` skips the question. |
 
 **Which one do I need?**
 
@@ -64,6 +65,11 @@ hooks are a preview feature of VS Code.
 and run `verctrl init` in the clone. After each `git pull`, `log` shows the commits the builder pushed, the lines they
 changed, and the builder's name when the commit is signed with it. The prompt and the model are not in those commits, so
 verCtrl cannot show them.
+
+**Removing it.** `verctrl off` stops recording and keeps the history. `verctrl remove` also deletes the history, which
+cannot be undone, with `.verctrl/`, `agent.lock`, `world.lock` and verCtrl's lines in `.gitignore`. Your code, your git
+history and the other settings of your AI tools stay as they are. A check written by `verctrl ci` is named, not deleted.
+To uninstall the command itself: `npm uninstall -g verctrl`. Do that last: a project keeps recording without it.
 
 **Before `init`.** `log` also lists your earlier git commits. Their AI tool and model are shown when the commit names
 them, as Claude Code's co-author line does.

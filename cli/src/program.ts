@@ -18,6 +18,7 @@ import {
 } from './commands/history.js';
 import { initCommand } from './commands/init.js';
 import { logCommand } from './commands/log.js';
+import { removeCommand } from './commands/remove.js';
 import { rulesAdd, rulesList, rulesTest } from './commands/rules.js';
 import {
   branchCommand,
@@ -175,6 +176,11 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
     .command('off')
     .description('stop recording the AI tools here, and keep what was recorded')
     .action(wrap(async (ctx) => stopRecording(await repo(), ctx)));
+  program
+    .command('remove')
+    .description('take verCtrl out of this project: disconnect the AI tools and delete its history and files')
+    .option('-y, --yes', 'do not ask first')
+    .action(wrap(async (ctx, o) => removeCommand(await repo(), ctx, o as { yes?: boolean })));
 
   program
     .command('commit')

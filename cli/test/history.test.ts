@@ -13,6 +13,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { removeCommand } from '../src/commands/remove.js';
+import { makeCtx } from '../src/context.js';
 import { moment, wordsOf } from '../src/find.js';
 import { maskSecrets } from '../src/history.js';
 import { nameFor } from '../src/name.js';
@@ -716,5 +718,89 @@ describe('the next command it suggests', () => {
     expect(nameFor('/Users/a/.npm/_npx/0f/node_modules/.bin/verctrl')).toBe('npx verctrl');
     expect(nameFor('C:\\npm-cache\\_npx\\0f\\node_modules\\verctrl\\dist\\cli.js')).toBe('npx verctrl');
     expect(nameFor('/work/app/node_modules/.bin/verctrl')).toBe('npx verctrl');
+  });
+});
+
+describe('removing verCtrl from a project', () => {
+  const tree = (dir: string) =>
+    spawnSync('find', ['.', '-path', './.git', '-prune', '-o', '-print'], { cwd: dir, encoding: 'utf8' })
+      .stdout.split('\n')
+      .sort();
+  const exclude = (dir: string) => read(dir, '.git/info/exclude');
+
+  it('leaves the project exactly as it was before init', () => {
+    const dir = temp();
+    put(dir, 'a.ts', 'one\n');
+    put(
+      dir,
+      '.claude/settings.local.json',
+      '{\n  "permissions": {\n    "allow": [\n      "Bash(ls)"\n    ]\n  }\n}\n',
+    );
+    put(dir, '.cursor/rules/mine.md', 'x\n');
+    put(dir, '.gitignore', 'tmp/\n');
+    gitInit(dir);
+    const was = [
+      tree(dir),
+      read(dir, '.claude/settings.local.json'),
+      exclude(dir),
+      sh(dir, 'log', '--format=%H'),
+    ];
+    ok(cli(dir, ['init']));
+    ask(dir, 'Add two');
+    put(dir, 'a.ts', 'one\ntwo\n');
+    done(dir);
+    // As 0.1.7 left it.
+    put(dir, '.gitignore', 'tmp/\n# verCtrl local state\n.verctrl/scenarios/\n.verctrl/history/\n');
+    put(dir, 'agent.lock', '# agent.lock: written by verctrl, do not edit by hand.\n');
+
+    const out = ok(cli(dir, ['remove', '--yes'])).stdout;
+    expect(out).toContain('1 recorded change');
+    expect(out).toContain('Claude Code');
+    expect([
+      tree(dir),
+      read(dir, '.claude/settings.local.json'),
+      exclude(dir),
+      sh(dir, 'log', '--format=%H'),
+    ]).toEqual(was);
+    expect(read(dir, '.gitignore')).toBe('tmp/\n');
+    expect(read(dir, 'a.ts')).toBe('one\ntwo\n');
+    expect(ok(cli(dir, ['remove', '--yes'])).stdout).toContain('nothing to remove');
+    // It can start again.
+    ok(cli(dir, ['init']));
+    expect(log(dir)).toHaveLength(1);
+  });
+
+  it('removes nothing without a clear yes', async () => {
+    const dir = project();
+    const was = tree(dir);
+    const r = cli(dir, ['remove']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('nothing was removed');
+    const repo = {
+      root: dir,
+      git: true,
+      dir: join(dir, '.verctrl'),
+      path: (...p: string[]) => join(dir, ...p),
+    };
+    for (const answer of ['', 'y', 'no', 'remove it?'])
+      await removeCommand(repo, makeCtx({ json: true }), {}, async () => answer);
+    expect(tree(dir)).toEqual(was);
+    await removeCommand(repo, makeCtx({ json: true }), {}, async () => ' Remove\n');
+    expect(existsSync(join(dir, '.verctrl'))).toBe(false);
+  });
+
+  it('leaves a lock file that is not its own, and says what is in git and in CI', () => {
+    const dir = project();
+    put(dir, 'agent.lock', 'someone else\n');
+    put(dir, '.verctrl/config.yaml', 'version: 1\n');
+    put(dir, '.github/workflows/verctrl.yml', '# Written by verctrl ci. x\n');
+    sh(dir, 'add', '-A');
+    sh(dir, 'commit', '-qm', 'with verctrl');
+    const out = ok(cli(dir, ['remove', '-y'])).stdout;
+    expect(out).toContain('1 file of these is in your git');
+    expect(out).toContain('.github/workflows/verctrl.yml still runs verCtrl');
+    expect(read(dir, 'agent.lock')).toBe('someone else\n');
+    expect(existsSync(join(dir, '.github/workflows/verctrl.yml'))).toBe(true);
+    expect(sh(dir, 'status', '--short')).toBe('D .verctrl/config.yaml');
   });
 });

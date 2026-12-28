@@ -554,6 +554,6 @@ export function stopRecording(repo: Repo, ctx: Ctx): void {
       ? `no longer recording ${off.join(', ')}. What was recorded is kept in .verctrl/history`
       : 'no AI tool was connected here',
   );
-  ctx.log(ctx.c.dim(`start again: ${CLI} init`));
+  ctx.log(ctx.c.dim(`start again: ${CLI} init   delete the history too: ${CLI} remove`));
   ctx.result({ disconnected: off });
 }

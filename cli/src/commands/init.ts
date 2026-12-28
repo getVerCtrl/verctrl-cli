@@ -12,7 +12,7 @@ import { startHistory } from './history.js';
 import { commitSnapshot } from './snapshot.js';
 
 const SHARED_LINE = '!.verctrl/scenarios/scenarios.jsonl';
-const GITIGNORE = [
+export const GITIGNORE = [
   '.verctrl/scenarios/',
   '.verctrl/blobs/',
   '.verctrl/cache/',

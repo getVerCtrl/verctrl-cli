@@ -1,6 +1,6 @@
 {
   "name": "verctrl",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Records every change to your project: which AI made it, from which prompt, and what it changed. Rehearses changes to AI apps before you publish.",
   "keywords": [
     "ai",

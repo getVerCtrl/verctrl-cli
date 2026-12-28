@@ -57,7 +57,7 @@ verctrl show f563517      # the full prompt and every line it changed
 verctrl undo f563517      # take one change back, keep the rest
 ```
 
-It all stays on your machine, apart from your project's git.
+It all stays on your machine, apart from your project's git. To take it out of a project again: `verctrl remove`.
 
 ## Why
 

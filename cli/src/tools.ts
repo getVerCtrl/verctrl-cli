@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,6 +159,16 @@ export function connect(root: string, t: Tool): 'connected' | 'unreadable' {
   return 'connected';
 }
 
+/** Removes folders that hold nothing any more. One with anything in it stays. */
+function dropEmpty(root: string, folder: string) {
+  for (let d = folder; d !== '.'; d = dirname(d))
+    try {
+      rmdirSync(join(root, d));
+    } catch {
+      return;
+    }
+}
+
 /** Takes the connection out again and leaves the rest of the file as it was. */
 export function disconnect(root: string): string[] {
   const out: string[] = [];
@@ -167,7 +177,10 @@ export function disconnect(root: string): string[] {
     if (!isConnected(root, t)) continue;
     const next = without(t, readJson(p) ?? {});
     if (Object.keys(next).length) writeFileSync(p, `${JSON.stringify(next, null, 2)}\n`);
-    else rmSync(p);
+    else {
+      rmSync(p);
+      dropEmpty(root, dirname(t.file));
+    }
     out.push(t.name);
   }
   return out;
@@ -178,30 +191,46 @@ export function isConnected(root: string, t: Tool): boolean {
   return !!cfg && isOurs(cfg);
 }
 
+const PRIVATE = '# verCtrl, on this machine only';
+function privateList(root: string) {
+  const git = (...a: string[]) => {
+    const r = spawnSync('git', a, { cwd: root, encoding: 'utf8' });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  const at = git('rev-parse', '--git-path', 'info/exclude');
+  if (git('rev-parse', '--show-toplevel') === null || !at) return null;
+  const file = join(root, relative(root, at.startsWith('/') || /^[A-Za-z]:/.test(at) ? at : join(root, at)));
+  return { file, prefix: git('rev-parse', '--show-prefix') ?? '', git };
+}
+
+/** Takes the lines of `keepPrivate` out again. Another folder of the same repository keeps its own. */
+export function forgetPrivate(root: string): void {
+  const list = privateList(root);
+  if (!list || !existsSync(list.file)) return;
+  const had = readFileSync(list.file, 'utf8');
+  if (!had.includes(PRIVATE)) return;
+  const ours = ['.verctrl/history/', ...TOOLS.map((t) => t.file)].map((f) => `/${list.prefix}${f}`);
+  const kept = had.split('\n').filter((l) => !ours.includes(l));
+  // A heading with nothing of ours under it goes too.
+  const next = kept.filter((l, i) => l !== PRIVATE || (kept[i + 1] ?? '').startsWith('/')).join('\n');
+  if (next !== had) writeFileSync(list.file, next);
+}
+
 /**
  * These files name a path on this machine, so they stay out of the project's git. Its .gitignore is not touched: git
  * has a private list for this. Returns the ones the team already shares.
  */
 export function keepPrivate(root: string): string[] {
-  const git = (...a: string[]) => {
-    const r = spawnSync('git', a, { cwd: root, encoding: 'utf8' });
-    return r.status === 0 ? r.stdout.trim() : null;
-  };
-  const top = git('rev-parse', '--show-toplevel');
-  const at = git('rev-parse', '--git-path', 'info/exclude');
-  if (top === null || !at) return [];
-  const file = join(root, relative(root, at.startsWith('/') || /^[A-Za-z]:/.test(at) ? at : join(root, at)));
-  const prefix = git('rev-parse', '--show-prefix') ?? '';
+  const list = privateList(root);
+  if (!list) return [];
+  const { file, prefix, git } = list;
   const want = ['.verctrl/history/', ...TOOLS.filter((t) => isConnected(root, t)).map((t) => t.file)];
   const shared = want.filter((f) => !f.endsWith('/') && git('ls-files', '--error-unmatch', f) !== null);
   const had = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const missing = want.map((f) => `/${prefix}${f}`).filter((l) => !had.split('\n').includes(l));
   if (missing.length) {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(
-      file,
-      `${had}${had && !had.endsWith('\n') ? '\n' : ''}# verCtrl, on this machine only\n${missing.join('\n')}\n`,
-    );
+    writeFileSync(file, `${had}${had && !had.endsWith('\n') ? '\n' : ''}${PRIVATE}\n${missing.join('\n')}\n`);
   }
   return shared;
 }
