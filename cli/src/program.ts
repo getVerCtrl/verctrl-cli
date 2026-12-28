@@ -30,6 +30,7 @@ import {
   rollbackCommand,
   statusCommand,
 } from './commands/snapshot.js';
+import { summaryCommand } from './commands/summary.js';
 import { incidentAdd, tracesImport, worldBuild, worldStatus } from './commands/world.js';
 import { type Ctx, makeCtx } from './context.js';
 import { applyDotenv } from './dotenv.js';
@@ -139,6 +140,16 @@ export function buildProgram(onCtx: (ctx: Ctx) => void): Command {
         historyLog(await repo(), ctx, cwd(), file as string | undefined, o as LogOptions),
       ),
     );
+  program
+    .command('summary')
+    .description(
+      'how this project was built so far: which AI wrote the code, prompts, days, and what changed most',
+    )
+    .option('--since <when>', 'from a day (2026-12-27), today, yesterday, or how long ago: 5h, 3d, 2w')
+    .option('--until <when>', 'up to a day or moment')
+    .option('--tool <name>', 'only one AI tool, for example claude')
+    .option('--model <name>', 'only one model')
+    .action(wrap(async (ctx, o) => summaryCommand(await repo(), ctx, o as LogOptions)));
   program
     .command('find <words...>')
     .alias('search')

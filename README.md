@@ -51,6 +51,7 @@ f563517  2026-12-28 12:16  Claude Code · claude-opus-5-6
 ```
 
 ```sh
+verctrl summary           # which AI wrote the code you have now, prompts, busiest files
 verctrl find card         # find a change by words you remember
 verctrl why src/pay.ts:40 # the prompt, AI and model behind a line
 verctrl show f563517      # the full prompt and every line it changed

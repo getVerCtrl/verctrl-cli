@@ -804,3 +804,70 @@ describe('removing verCtrl from a project', () => {
     expect(sh(dir, 'status', '--short')).toBe('D .verctrl/config.yaml');
   });
 });
+
+describe('the summary', () => {
+  interface Summary {
+    prompts: number;
+    changes: number;
+    your_edits: number;
+    code: { lines: number; files: number; by: { who: string; lines: number }[] } | null;
+    ai: { who: string; prompts: number; files: number }[];
+    changed_most: { path: string; times: number }[];
+    latest: string[];
+  }
+  const summary = (dir: string, ...a: string[]) =>
+    ok(cli(dir, ['--json', 'summary', ...a])).json as unknown as Summary;
+
+  it('counts today\u2019s lines for whoever wrote each one, also those from before the recording', () => {
+    const dir = temp();
+    put(dir, 'old.ts', 'by hand 1\nby hand 2\n');
+    gitInit(dir);
+    put(dir, 'signed.ts', 'a\nb\nc\n');
+    sh(dir, 'add', '-A');
+    sh(dir, 'commit', '-qm', 'Signed\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+    ok(cli(dir, ['init']));
+    expect(ok(cli(dir, ['summary'])).stdout).toContain('Claude Code · Claude Opus 5.5');
+
+    ask(dir, 'Make the shop');
+    put(dir, 'shop.ts', '1\n2\n3\n4\n5\n');
+    put(dir, 'package-lock.json', '{\n'.repeat(500));
+    done(dir);
+    ask(dir, 'yes');
+    put(dir, 'shop.ts', '1\n2\n3\n4\nfive\n');
+    done(dir, 's1', { last_assistant_message: 'Renamed the last row.' });
+    put(dir, 'shop.ts', '1\n2\n3\nmine\nfive\n');
+
+    const r = summary(dir);
+    // The lock file is nobody's writing, and a line that was replaced counts for the one who replaced it.
+    expect(r.code).toMatchObject({ lines: 10, files: 3 });
+    expect(r.code?.by).toEqual([
+      { who: 'Claude Code · claude-opus-5-6', lines: 4 },
+      { who: 'Claude Code · Claude Opus 5.5', lines: 3 },
+      { who: 'you', lines: 1 },
+      { who: 'not known', lines: 2 },
+    ]);
+    expect(r).toMatchObject({ prompts: 2, your_edits: 1, changed_most: [{ path: 'shop.ts', times: 3 }] });
+    expect(r.ai[0]).toMatchObject({ who: 'Claude Code · claude-opus-5-6', prompts: 2, files: 2 });
+    const text = ok(cli(dir, ['summary'])).stdout;
+    expect(text).toMatch(/not known +20%/);
+    expect(text).toContain('"yes" Renamed the last row.');
+    expect(summary(dir, '--since', '1h', '--tool', 'claude')).toMatchObject({
+      prompts: 2,
+      your_edits: 0,
+      code: null,
+    });
+    expect(ok(cli(dir, ['summary', '--until', '2020-01-01'])).stdout).toContain('nothing matches');
+  });
+
+  it('works without git, and before anything has changed', () => {
+    const dir = project(false);
+    expect(ok(cli(dir, ['summary'])).stdout).toContain('nothing has changed');
+    put(dir, 'src/a.ts', 'one\nmine\nthree\n');
+    expect(summary(dir).code?.by).toEqual(
+      expect.arrayContaining([
+        { who: 'you', lines: 1 },
+        { who: 'not known', lines: 3 },
+      ]),
+    );
+  });
+});

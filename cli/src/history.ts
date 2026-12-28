@@ -27,6 +27,8 @@ export interface FileChange {
   /** Null for a binary file. */
   added: number | null;
   removed: number | null;
+  /** Known from a commit that also holds the work of an earlier prompt on this file: not a change of its own. */
+  again?: true;
 }
 export interface Change {
   id: string;
@@ -470,6 +472,11 @@ export class History {
   }
   saveImported(list: Change[]) {
     writeFileSync(join(this.dir, 'imported.jsonl'), list.map((c) => `${JSON.stringify(c)}\n`).join(''));
+  }
+
+  /** Where the snapshots are, to read them with git from the project's folder. */
+  get reading(): { ref: string; env: NodeJS.ProcessEnv } {
+    return { ref: 'refs/heads/main', env: this.env() };
   }
 
   /** Lets a search read the lines of every change after the first snapshot. */

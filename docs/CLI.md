@@ -23,6 +23,7 @@ tool and model that got it, and every line it changed. Your own edits are record
 | Command | What it does |
 |---|---|
 | `init [--no-connect] [--no-history]` | Keeps the files as they are now, imports the prompts your AI tools saved before (marked below), adds the commits of your git history, and connects the tools on this machine. If your app has AI inside, it also sets up the tracking described under Commands. Safe to run again. |
+| `summary [--since <when>] [--until <when>] [--tool <name>] [--model <name>]` | How the project was built so far: which AI and model wrote the code you have now, how many prompts over how many days, the files that change most, the biggest changes and the latest prompts. |
 | `find <words> [--file <path>] [--tool <name>] [--model <name>] [--since <when>] [--until <when>] [-n N]` | Finds a change by any words you remember: in the prompt, the AI's answer, a commit title, a file name or a changed line. A change must have all the words. Put words that belong together in quotes: `verctrl find '"home page"'`. |
 | `log [file] [-n N] [--all] [--tool <name>] [--model <name>] [--since <when>] [--until <when>]` | Every change, newest first: when, which AI and model or you, the prompt, and the files. Under a very short prompt, such as "yes", it shows how the AI answered. `--all` adds prompts that changed no files. `--since` and `--until` take a day (`2026-12-27`), `today`, `yesterday`, or how long ago (`5h`, `3d`, `2w`). |
 | `show <id>` | One change: the full prompt, what the AI said when it was done, and every line. |
@@ -36,6 +37,7 @@ tool and model that got it, and every line it changed. Your own edits are record
 **Which one do I need?**
 
 ```text
+How was this built so far?            verctrl summary
 I remember some words                 verctrl find home page
 I remember about when                 verctrl log --since yesterday
 I know the file                       verctrl log src/App.tsx
@@ -65,6 +67,12 @@ hooks are a preview feature of VS Code.
 and run `verctrl init` in the clone. After each `git pull`, `log` shows the commits the builder pushed, the lines they
 changed, and the builder's name when the commit is signed with it. The prompt and the model are not in those commits, so
 verCtrl cannot show them.
+
+**How `summary` counts.** It takes every line that is in the project now and looks up the change that wrote it, so a line
+that was replaced counts for whoever replaced it. Lock files and other generated files are left out. A line from before
+`init` counts for the AI whose session or signature is on its commit, which can include edits you made by hand; without
+either it is "not known". With `--since`, `--until`, `--tool` or `--model` it shows that part of the history, without the
+count of lines.
 
 **Removing it.** `verctrl off` stops recording and keeps the history. `verctrl remove` also deletes the history, which
 cannot be undone, with `.verctrl/`, `agent.lock`, `world.lock` and verCtrl's lines in `.gitignore`. Your code, your git

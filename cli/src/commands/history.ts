@@ -18,30 +18,30 @@ import {
   TOOLS,
 } from '../tools.js';
 
-const usage = <T>(fn: () => T): T => {
+export const usage = <T>(fn: () => T): T => {
   try {
     return fn();
   } catch (e) {
     throw e instanceof HistoryError ? new UsageError(e.message) : e;
   }
 };
-const open = (repo: Repo): History => {
+export const open = (repo: Repo): History => {
   const h = new History(repo.root);
   if (!h.exists) throw new UsageError(`no history here yet. Start it with: ${CLI} init`);
   copyRecorder(repo.root);
   return h;
 };
-const day = (iso: string) => {
+export const day = (iso: string) => {
   const d = new Date(iso);
   const two = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 };
-const short = (id: string) => id.slice(0, 7);
-const oneLine = (s: string, n = 100) => {
+export const short = (id: string) => id.slice(0, 7);
+export const oneLine = (s: string, n = 100) => {
   const t = s.replace(/\s+/g, ' ').trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const sum = (files: FileChange[], k: 'added' | 'removed') => files.reduce((n, f) => n + (f[k] ?? 0), 0);
 const who = (c: Change) => {
   if (c.pulled && c.kind === 'you')
@@ -50,7 +50,7 @@ const who = (c: Change) => {
 };
 
 /** A prompt like "yes" says nothing by itself: the first line of the answer says what was done. */
-function gist(c: Change): string | null {
+export function gist(c: Change): string | null {
   if (!c.prompt || !c.said || c.prompt.trim().split(/\s+/).length > 4) return null;
   const line = c.said
     .split('\n')
@@ -136,7 +136,7 @@ export interface LogOptions {
   until?: string;
 }
 /** Everything known, newest first, within the limits the person gave. */
-function known(h: History, path: string | undefined, opts: LogOptions): Change[] {
+export function known(h: History, path: string | undefined, opts: LogOptions): Change[] {
   const has = (v: string | undefined, want?: string) =>
     !want || !!v?.toLowerCase().includes(want.toLowerCase());
   const when = (v: string | undefined, end: boolean) => {

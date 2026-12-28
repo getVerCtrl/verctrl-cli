@@ -355,9 +355,19 @@ export async function pastChanges(root: string, before: number): Promise<Change[
       });
   }
   // What a commit holds is known exactly; a session file can miss some of it.
-  for (const x of turns)
-    for (const f of (x.commits ?? []).flatMap((sha) => files.get(sha) ?? []))
-      if (!x.files.some((g) => g.path === f.path)) x.files.push(f);
+  // A commit often holds the work of several prompts: files an earlier one already named are marked.
+  const waiting = new Set<string>();
+  for (const x of [...turns, ...loose].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
+    const held = (x.commits ?? []).flatMap((sha) => files.get(sha) ?? []);
+    if (x.prompt) {
+      const own = x.files.map((f) => f.path);
+      for (const f of held)
+        if (!x.files.some((g) => g.path === f.path))
+          x.files.push(waiting.has(f.path) ? { ...f, again: true } : f);
+      for (const p of own) waiting.add(p);
+    } else x.files = x.files.map((f) => (waiting.has(f.path) ? { ...f, again: true } : f));
+    for (const f of held) waiting.delete(f.path);
+  }
   // Git lists the newest first; commits of the same second must keep their order.
   return [...turns.map(({ until: _until, ...c }) => c), ...loose.reverse()].sort(
     (a, b) => Date.parse(a.at) - Date.parse(b.at),
